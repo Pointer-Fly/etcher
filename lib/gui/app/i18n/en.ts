@@ -5,6 +5,18 @@ const translation = {
 			active: 'Enabled',
 			inactive: 'Off',
 			busy: 'Flashing',
+			readyNext: 'Waiting for the next USB drive…',
+			cycleReady: 'Automatic flashing ready',
+			cycleFinished: 'Write finished',
+			insertDrive: 'Insert a USB drive to start',
+			removeDrive: 'Unplug the USB drive',
+			verifyingDrive: 'Verifying',
+			cycle: {
+				waiting: 'Waiting for device',
+				completed: 'Flash complete',
+				failed: 'Flash failed',
+				cancelled: 'Cancelled',
+			},
 			successTitle: 'Automatic flash successful',
 			success: 'Flash successful! {{drive}} has been written and verified.',
 			successUnverified:

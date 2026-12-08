@@ -21,8 +21,10 @@ import QuestionCircleSvg from '@fortawesome/fontawesome-free/svgs/solid/circle-q
 import * as path from 'path';
 import prettyBytes from 'pretty-bytes';
 import * as React from 'react';
+import * as i18next from 'i18next';
 import { Alert, Flex } from 'rendition';
 import { AutoFlash } from '../../components/auto-flash/auto-flash';
+import { AutoFlashTarget } from '../../components/auto-flash/auto-flash-target';
 import * as autoFlash from '../../modules/auto-flash';
 import styled from 'styled-components';
 
@@ -129,6 +131,7 @@ interface MainPageStateFromStore {
 
 interface MainPageState {
 	autoFlashActive: boolean;
+	autoFlashState: ReturnType<typeof autoFlash.getState>;
 	current: 'main' | 'success';
 	isWebviewShowing: boolean;
 	hideSettings: boolean;
@@ -146,6 +149,7 @@ export class MainPage extends React.Component<
 		super(props);
 		this.state = {
 			autoFlashActive: false,
+			autoFlashState: autoFlash.getState(),
 			current: 'main',
 			isWebviewShowing: false,
 			hideSettings: true,
@@ -192,7 +196,10 @@ export class MainPage extends React.Component<
 		});
 		this.unsubscribeAutoFlash = autoFlash.subscribe(() => {
 			const { enabled, busy } = autoFlash.getState();
-			this.setState({ autoFlashActive: enabled || busy });
+			this.setState({
+				autoFlashActive: enabled || busy,
+				autoFlashState: autoFlash.getState(),
+			});
 		});
 		this.setState({ featuredProjectURL: await this.getFeaturedProjectURL() });
 	}
@@ -230,7 +237,7 @@ export class MainPage extends React.Component<
 			>
 				<Flex
 					justifyContent="space-between"
-					mb={this.state.analyticsAlertIsVisible ? '0px' : '92px'}
+					mb={this.state.analyticsAlertIsVisible ? '8px' : '0px'}
 				>
 					{notFlashingOrSplitView && (
 						<>
@@ -244,12 +251,22 @@ export class MainPage extends React.Component<
 								<StepBorder disabled={shouldDriveStepBeDisabled} left />
 							</Flex>
 							<StepColumn>
-								<TargetSelector
-									disabled={shouldDriveStepBeDisabled}
-									hasDrive={this.state.hasDrive}
-									flashing={this.state.isFlashing || this.state.autoFlashActive}
-									hideAnalyticsAlert={this.hideAnalyticsAlert}
-								/>
+								{this.state.autoFlashActive ? (
+									<AutoFlashTarget
+										state={this.state.autoFlashState}
+										step={state.type}
+										percentage={state.percentage}
+									/>
+								) : (
+									<TargetSelector
+										disabled={shouldDriveStepBeDisabled}
+										hasDrive={this.state.hasDrive}
+										flashing={
+											this.state.isFlashing || this.state.autoFlashActive
+										}
+										hideAnalyticsAlert={this.hideAnalyticsAlert}
+									/>
+								)}
 							</StepColumn>
 							<Flex>
 								<StepBorder disabled={shouldFlashStepBeDisabled} right />
@@ -307,6 +324,15 @@ export class MainPage extends React.Component<
 						)}
 
 					<FlashStep
+						idleLabel={
+							this.state.autoFlashActive
+								? i18next.t(
+										this.state.autoFlashState.cyclePhase === 'completed'
+											? 'autoFlash.cycleFinished'
+											: 'autoFlash.cycleReady',
+									)
+								: undefined
+						}
 						width={this.state.isWebviewShowing ? '220px' : STEP_WIDTH}
 						goToSuccess={() => this.setState({ current: 'success' })}
 						shouldFlashStepBeDisabled={shouldFlashStepBeDisabled}

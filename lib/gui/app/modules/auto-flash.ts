@@ -15,6 +15,10 @@ let lastSnapshot = Date.now();
 let successCount = 0;
 let skipVerification = false;
 let selectedDrive = '';
+let cyclePhase: 'waiting' | 'writing' | 'completed' | 'failed' | 'cancelled' =
+	'waiting';
+let cycleDrive: DrivelistDrive | undefined;
+let missingSince: number | undefined;
 let lastResult:
 	| { kind: 'success' | 'error' | 'cancelled'; message: string }
 	| undefined;
@@ -26,6 +30,10 @@ function publish() {
 export const controller = new AutoFlashController(
 	async (image, drive) => {
 		const verify = !skipVerification;
+		cyclePhase = 'writing';
+		cycleDrive = drive;
+		missingSince = undefined;
+		lastResult = undefined;
 		flashState.resetState();
 		availableDrives.setDrives(latestDrives);
 		selection.deselectAllDrives();
@@ -44,6 +52,7 @@ export const controller = new AutoFlashController(
 				? 'completed'
 				: 'failed';
 		message = i18next.t(`autoFlash.${outcome}`, { drive: drive.description });
+		cyclePhase = outcome;
 		if (outcome === 'completed') {
 			successCount++;
 			lastResult = {
@@ -79,6 +88,7 @@ export const controller = new AutoFlashController(
 		publish();
 	},
 	(error) => {
+		cyclePhase = 'failed';
 		message = i18next.t('autoFlash.error', {
 			error: error instanceof Error ? error.message : String(error),
 		});
@@ -92,6 +102,24 @@ export function updateDrives(drives: DrivelistDrive[]) {
 	lastSnapshot = Date.now();
 	latestDrives = drives;
 	controller.updateDrives(drives);
+	if (cycleDrive && cyclePhase !== 'writing' && !controller.busy) {
+		if (drives.some((drive) => drive.device === cycleDrive?.device)) {
+			missingSince = undefined;
+		} else {
+			missingSince ??= Date.now();
+			if (Date.now() - missingSince >= 2000) {
+				cyclePhase = 'waiting';
+				cycleDrive = undefined;
+				selectedDrive = '';
+				lastResult = undefined;
+				missingSince = undefined;
+				if (controller.enabled) {
+					message = i18next.t('autoFlash.readyNext');
+				}
+				publish();
+			}
+		}
+	}
 }
 
 export function enable(image: SourceMetadata) {
@@ -100,6 +128,9 @@ export function enable(image: SourceMetadata) {
 	}
 	controller.enable(image);
 	selectedDrive = '';
+	cyclePhase = 'waiting';
+	cycleDrive = undefined;
+	missingSince = undefined;
 	message = i18next.t('autoFlash.waiting');
 	publish();
 }
@@ -122,6 +153,8 @@ export function getState() {
 		skipVerification,
 		selectedDrive,
 		lastResult,
+		cyclePhase,
+		cycleDrive,
 	};
 }
 

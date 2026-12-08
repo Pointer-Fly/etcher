@@ -143,6 +143,7 @@ const formatSeconds = (totalSeconds: number) => {
 };
 
 interface FlashStepProps {
+	idleLabel?: string;
 	shouldFlashStepBeDisabled: boolean;
 	goToSuccess: () => void;
 	isFlashing: boolean;
@@ -263,26 +264,43 @@ export class FlashStep extends React.PureComponent<
 						}}
 					/>
 
-					<ProgressButton
-						type={this.props.step}
-						active={this.props.isFlashing}
-						percentage={this.props.percentage}
-						position={this.props.position}
-						disabled={this.props.shouldFlashStepBeDisabled}
-						cancel={(type) => {
-							autoFlash.disable();
-							void imageWriter.cancel(type);
-						}}
-						callback={() => this.tryFlash()}
-					/>
+					{!this.props.isFlashing && this.props.idleLabel ? (
+						<Txt
+							color={colors.foreground.subtle}
+							style={{
+								marginTop: 30,
+								lineHeight: '48px',
+								width: '100%',
+								textAlign: 'center',
+								fontSize: 14,
+							}}
+						>
+							{this.props.idleLabel}
+						</Txt>
+					) : (
+						<ProgressButton
+							type={this.props.step}
+							active={this.props.isFlashing}
+							percentage={this.props.percentage}
+							position={this.props.position}
+							disabled={this.props.shouldFlashStepBeDisabled}
+							cancel={(type) => {
+								autoFlash.disable();
+								void imageWriter.cancel(type);
+							}}
+							callback={() => this.tryFlash()}
+						/>
+					)}
 
-					{!_.isNil(this.props.speed) &&
+					{this.props.isFlashing &&
+						!_.isNil(this.props.speed) &&
 						this.props.percentage !== COMPLETED_PERCENTAGE && (
 							<Flex
-								justifyContent="space-between"
+								flexDirection="column"
 								fontSize="14px"
 								color={colors.foreground.subtle}
 								width="100%"
+								style={{ lineHeight: 1.4, whiteSpace: 'nowrap' }}
 							>
 								<Txt>
 									{i18next.t('flash.speedShort', {
@@ -299,7 +317,7 @@ export class FlashStep extends React.PureComponent<
 							</Flex>
 						)}
 
-					{Boolean(this.props.failed) && (
+					{this.props.isFlashing && Boolean(this.props.failed) && (
 						<Flex color="#fff" alignItems="center" mt={35}>
 							<CircleSvg height="1em" fill="#ff4444" />
 							<Txt ml={10}>{this.props.failed}</Txt>

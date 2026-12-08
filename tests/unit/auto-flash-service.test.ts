@@ -197,6 +197,43 @@ test('automatic flashing session results, selection and verification preferences
 				assert.equal(service.getState().successCount, 0);
 			},
 		);
+		await context.test(
+			'tracks the complete insertion/write/removal cycle without stale success',
+			async () => {
+				result = success;
+				let finish: () => void = () => {
+					throw new Error('Write not started');
+				};
+				write = () =>
+					new Promise<void>((resolve) => {
+						finish = resolve;
+					});
+				const active = begin();
+				assert.equal(service.getState().cyclePhase, 'writing');
+				assert.equal(service.getState().lastResult, undefined);
+				assert.ok(service.getState().cycleDrive?.description);
+				// Unmounts during a write do not prematurely show the waiting state.
+				service.updateDrives([]);
+				now += 3000;
+				service.updateDrives([]);
+				assert.equal(service.getState().cyclePhase, 'writing');
+				finish();
+				await active;
+				assert.equal(service.getState().cyclePhase, 'completed');
+				assert.equal(service.getState().successCount, 1);
+				service.updateDrives([]);
+				now += 1000;
+				service.updateDrives([]);
+				assert.equal(service.getState().cyclePhase, 'completed');
+				now += 1100;
+				service.updateDrives([]);
+				assert.equal(service.getState().cyclePhase, 'waiting');
+				assert.equal(service.getState().cycleDrive, undefined);
+				assert.equal(service.getState().selectedDrive, '');
+				assert.equal(service.getState().lastResult, undefined);
+				assert.equal(service.getState().successCount, 1);
+			},
+		);
 	} finally {
 		Date.now = originalNow;
 		global.setInterval = originalInterval;

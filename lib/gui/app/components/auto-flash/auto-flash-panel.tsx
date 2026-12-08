@@ -6,7 +6,7 @@ import type { getState } from '../../modules/auto-flash';
 
 const Panel = styled.section<React.HTMLAttributes<HTMLElement>>`
 	margin: 14px 55px 0;
-	padding: 12px 16px;
+	padding: 10px 16px;
 	border: 1px solid #514654;
 	border-radius: 10px;
 	background: #302a34;
@@ -88,8 +88,12 @@ const ModeButton = styled.button<
 
 const Message = styled.div<React.HTMLAttributes<HTMLDivElement>>`
 	margin-top: 6px;
+	min-height: 28px;
+	line-height: 28px;
 	color: #e1d8e5;
-	overflow-wrap: anywhere;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
 `;
 
 const Controls = styled(Row)`
@@ -157,14 +161,6 @@ const VerifyLabel = styled.label<React.LabelHTMLAttributes<HTMLLabelElement>>`
 	}
 `;
 
-const SelectedDrive = styled.div<React.HTMLAttributes<HTMLDivElement>>`
-	margin-top: 6px;
-	color: #b8e6ff;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	white-space: nowrap;
-`;
-
 const Result = styled.div<
 	React.HTMLAttributes<HTMLDivElement> & {
 		$kind: 'success' | 'error' | 'cancelled';
@@ -173,20 +169,28 @@ const Result = styled.div<
 	display: flex;
 	align-items: flex-start;
 	gap: 8px;
-	margin-top: 8px;
-	padding: 8px 10px;
+	margin-top: 6px;
+	padding: 4px 10px;
 	border: 1px solid
 		${(props) => (props.$kind === 'success' ? '#527b61' : '#977582')};
 	border-radius: 6px;
 	background: ${(props) => (props.$kind === 'success' ? '#243d2f' : '#49303c')};
 	color: ${(props) => (props.$kind === 'success' ? '#c5f7d6' : '#ffe0eb')};
-	overflow-wrap: anywhere;
+	> span:last-child {
+		min-width: 0;
+		overflow: hidden;
+		text-overflow: ellipsis;
+		white-space: nowrap;
+	}
 `;
 
 const Notice = styled.div<React.HTMLAttributes<HTMLDivElement>>`
 	margin-top: 6px;
 	color: #c6bacd;
 	font-size: 11px;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
 `;
 
 interface AutoFlashPanelProps {
@@ -209,6 +213,12 @@ export function AutoFlashPanel({
 	onSkipVerificationChange,
 }: AutoFlashPanelProps) {
 	const controlsLocked = state.busy || flashing;
+	const statusText =
+		state.busy && state.selectedDrive
+			? `${i18next.t('autoFlash.selected', { drive: state.selectedDrive })} · ${state.message}`
+			: state.message || i18next.t('autoFlash.hint');
+	const showResult =
+		state.lastResult && !state.busy && state.cyclePhase !== 'waiting';
 	return (
 		<Panel
 			aria-label={i18next.t('autoFlash.title')}
@@ -240,9 +250,23 @@ export function AutoFlashPanel({
 					{i18next.t(state.enabled ? 'autoFlash.disable' : 'autoFlash.enable')}
 				</ModeButton>
 			</Row>
-			<Message role="status" aria-live="polite">
-				{state.message || i18next.t('autoFlash.hint')}
-			</Message>
+			{showResult && state.lastResult ? (
+				<Result
+					$kind={state.lastResult.kind}
+					role="status"
+					aria-live="polite"
+					title={state.lastResult.message}
+				>
+					<span aria-hidden="true">
+						{state.lastResult.kind === 'success' ? '✓' : '!'}
+					</span>
+					<span>{state.lastResult.message}</span>
+				</Result>
+			) : (
+				<Message role="status" aria-live="polite" title={statusText}>
+					{statusText}
+				</Message>
+			)}
 			<Controls>
 				<Counter>
 					<span aria-live="polite">
@@ -268,20 +292,9 @@ export function AutoFlashPanel({
 					<span>{i18next.t('autoFlash.skipVerification')}</span>
 				</VerifyLabel>
 			</Controls>
-			{state.selectedDrive && (
-				<SelectedDrive title={state.selectedDrive}>
-					{i18next.t('autoFlash.selected', { drive: state.selectedDrive })}
-				</SelectedDrive>
-			)}
-			{state.lastResult && (
-				<Result $kind={state.lastResult.kind} role="status" aria-live="polite">
-					<span aria-hidden="true">
-						{state.lastResult.kind === 'success' ? '✓' : '!'}
-					</span>
-					<span>{state.lastResult.message}</span>
-				</Result>
-			)}
-			<Notice>{i18next.t('autoFlash.notice')}</Notice>
+			<Notice title={i18next.t('autoFlash.notice')}>
+				{i18next.t('autoFlash.notice')}
+			</Notice>
 		</Panel>
 	);
 }
