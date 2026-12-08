@@ -58,6 +58,12 @@ body {
 	-webkit-overflow-scrolling: touch;
 }
 
+/* Give the main provider a bounded height so its vertical scrolling works. */
+#main {
+	height: 100%;
+	width: 100%;
+}
+
 /* Prevent blue outline */
 a:focus,
 input:focus,

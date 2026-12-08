@@ -2,6 +2,9 @@ const translation = {
 	translation: {
 		autoFlash: {
 			title: 'Automatic flashing',
+			active: 'Enabled',
+			inactive: 'Off',
+			busy: 'Flashing',
 			successTitle: 'Automatic flash successful',
 			success: 'Flash successful! {{drive}} has been written and verified.',
 			successUnverified:

@@ -2,6 +2,9 @@ const translation = {
 	translation: {
 		autoFlash: {
 			title: '自動燒錄模式',
+			active: '已開啟',
+			inactive: '已關閉',
+			busy: '燒錄中',
 			successTitle: '自動燒錄成功',
 			success: '燒錄成功！{{drive}} 已完成寫入和驗證。',
 			successUnverified: '燒錄成功！{{drive}} 已完成寫入（已跳過驗證）。',

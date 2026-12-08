@@ -1,6 +1,6 @@
 import * as React from 'react';
 import * as i18next from 'i18next';
-import { Alert, Button, Checkbox, Flex, Txt } from 'rendition';
+import { AutoFlashPanel } from './auto-flash-panel';
 import * as selection from '../../models/selection-state';
 import * as flashState from '../../models/flash-state';
 import { observe } from '../../models/store';
@@ -55,66 +55,14 @@ export function AutoFlash() {
 		}
 	};
 	return (
-		<Flex flexDirection="column" mx={55} mt={16} fontSize={12}>
-			<Flex alignItems="center" justifyContent="space-between">
-				<Txt role="status" aria-live="polite">
-					{state.message || i18next.t('autoFlash.hint')}
-				</Txt>
-				<Button
-					ml={12}
-					onClick={toggle}
-					disabled={
-						confirming ||
-						(!state.enabled &&
-							(!hasImage || flashing || state.busy || !state.ready))
-					}
-				>
-					{i18next.t(state.enabled ? 'autoFlash.disable' : 'autoFlash.enable')}
-				</Button>
-			</Flex>
-			<Flex mt={8} alignItems="center" justifyContent="space-between">
-				<Flex alignItems="center">
-					<Txt fontSize={14} bold aria-live="polite">
-						{i18next.t('autoFlash.successCount', { count: state.successCount })}
-					</Txt>
-					<Button
-						plain
-						ml={8}
-						disabled={state.busy || flashing}
-						onClick={autoFlash.resetSuccessCount}
-					>
-						{i18next.t('autoFlash.resetCount')}
-					</Button>
-				</Flex>
-				<Checkbox
-					label={i18next.t('autoFlash.skipVerification')}
-					checked={state.skipVerification}
-					disabled={state.busy || flashing}
-					onChange={() =>
-						autoFlash.setSkipVerification(!state.skipVerification)
-					}
-				/>
-			</Flex>
-			{state.selectedDrive && (
-				<Txt mt={4}>
-					{i18next.t('autoFlash.selected', { drive: state.selectedDrive })}
-				</Txt>
-			)}
-			{state.lastResult && (
-				<Alert
-					mt={8}
-					mb={0}
-					p={8}
-					success={state.lastResult.kind === 'success'}
-					danger={state.lastResult.kind === 'error'}
-					role="status"
-					aria-live="polite"
-					style={{ boxShadow: 'none' }}
-				>
-					{state.lastResult.message}
-				</Alert>
-			)}
-			<Txt mt={4}>{i18next.t('autoFlash.notice')}</Txt>
-		</Flex>
+		<AutoFlashPanel
+			state={state}
+			hasImage={hasImage}
+			flashing={flashing}
+			confirming={confirming}
+			onToggle={toggle}
+			onResetCount={autoFlash.resetSuccessCount}
+			onSkipVerificationChange={autoFlash.setSkipVerification}
+		/>
 	);
 }

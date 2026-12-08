@@ -2,6 +2,9 @@ const translation = {
 	translation: {
 		autoFlash: {
 			title: '自动烧录模式',
+			active: '已开启',
+			inactive: '已关闭',
+			busy: '烧录中',
 			successTitle: '自动烧录成功',
 			success: '烧录成功！{{drive}} 已完成写入和校验。',
 			successUnverified: '烧录成功！{{drive}} 已完成写入（已跳过校验）。',
