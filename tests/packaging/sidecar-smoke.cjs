@@ -20,6 +20,7 @@ async function smokeTest() {
 		'autoFlash.successCount',
 		'autoFlash.skipVerification',
 		'autoFlash.selected',
+		'autoFlash.deviceProgress',
 	];
 	if (
 		!rendererCode ||

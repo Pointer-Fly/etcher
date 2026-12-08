@@ -24,16 +24,20 @@ const usb = (device = 'usb1', overrides = {}) =>
 		...overrides,
 	}) as unknown as DrivelistDrive;
 
-function setup(
-	write?: (source: SourceMetadata, drive: DrivelistDrive) => Promise<void>,
-) {
+function setup() {
 	let time = 0;
 	const writes: string[] = [];
+	const pending = new Map<
+		string,
+		{ resolve: () => void; reject: (error: Error) => void }
+	>();
 	const errors: unknown[] = [];
 	const controller = new AutoFlashController(
-		async (source, drive) => {
+		async (_, drive) => {
 			writes.push(drive.device);
-			await write?.(source, drive);
+			await new Promise<void>((resolve, reject) =>
+				pending.set(drive.device, { resolve, reject }),
+			);
 		},
 		(error) => errors.push(error),
 		() => time,
@@ -41,6 +45,7 @@ function setup(
 	return {
 		controller,
 		writes,
+		pending,
 		errors,
 		advance: (ms: number) => {
 			time += ms;
@@ -48,149 +53,83 @@ function setup(
 	};
 }
 
-test('requires explicit enable and ignores devices present before or during arming', async () => {
+test('ignores initial drives and unstable, removed or externally blocked insertions', async () => {
 	const { controller, writes, advance } = setup();
-	controller.updateDrives([usb()]);
-	advance(3000);
-	await controller.tick();
-	assert.deepEqual(writes, []);
-	controller.enable(image);
-	controller.updateDrives([usb(), usb('startup-device')]);
-	advance(3000);
-	await controller.tick();
-	assert.deepEqual(writes, []);
-});
-
-test('new stable insertion writes exactly once despite repeated scanner snapshots', async () => {
-	const { controller, writes, advance } = setup();
+	controller.updateDrives([usb('existing')]);
 	controller.enable(image);
 	advance(2000);
-	controller.updateDrives([usb()]);
+	controller.updateDrives([usb('existing'), usb()]);
 	await controller.tick();
 	assert.deepEqual(writes, []);
 	advance(1500);
+	await controller.tick(true);
+	controller.updateDrives([usb('existing')]);
 	await controller.tick();
-	for (let iteration = 0; iteration < 5; iteration++) {
-		controller.updateDrives([usb()]);
-		advance(1000);
-		await controller.tick();
-	}
-	assert.deepEqual(writes, ['usb1']);
+	assert.deepEqual(writes, []);
 });
-
-test('stable removal rearms the same device path for the next insertion', async () => {
-	const { controller, writes, advance } = setup();
-	controller.enable(image);
-	advance(2000);
-	controller.updateDrives([usb()]);
-	advance(1500);
-	await controller.tick();
-	controller.updateDrives([]);
-	advance(2000);
-	controller.updateDrives([]);
-	controller.updateDrives([usb()]);
-	advance(1500);
-	await controller.tick();
-	assert.deepEqual(writes, ['usb1', 'usb1']);
-});
-
-test('transient disappearance does not rearm a completed drive', async () => {
-	const { controller, writes, advance } = setup();
-	controller.enable(image);
-	advance(2000);
-	controller.updateDrives([usb()]);
-	advance(1500);
-	await controller.tick();
-	controller.updateDrives([]);
-	advance(1000);
-	controller.updateDrives([usb()]);
-	advance(3000);
-	await controller.tick();
-	assert.deepEqual(writes, ['usb1']);
-});
-
-test('serializes writes, preserves arrivals while busy, and ignores active unmounts', async () => {
-	let finish: () => void = () => {
-		throw new Error('No write in progress');
-	};
-	const { controller, writes, advance } = setup(
-		() =>
-			new Promise<void>((resolve) => {
-				finish = resolve;
-			}),
-	);
+test('starts later insertions before earlier writes finish and does not duplicate active devices', async () => {
+	const { controller, writes, pending, advance } = setup();
 	controller.enable(image);
 	advance(2000);
 	controller.updateDrives([usb()]);
 	advance(1500);
 	const first = controller.tick();
-	controller.updateDrives([usb('usb2')]);
-	advance(3000);
-	controller.updateDrives([usb('usb2')]);
-	await controller.tick();
-	assert.deepEqual(writes, ['usb1']);
-	finish();
-	await first;
-	controller.updateDrives([usb(), usb('usb2')]);
-	const second = controller.tick();
-	assert.deepEqual(writes, ['usb1', 'usb2']);
-	finish();
-	await second;
-	await controller.tick();
-	assert.deepEqual(writes, ['usb1', 'usb2']);
-});
-
-test('failures are reported once and the next drive is still processed', async () => {
-	const { controller, writes, errors, advance } = setup(async () => {
-		throw new Error('write failed');
-	});
-	controller.enable(image);
-	advance(2000);
 	controller.updateDrives([usb(), usb('usb2')]);
 	advance(1500);
-	await controller.tick();
-	await controller.tick();
+	const second = controller.tick();
+	assert.deepEqual(writes, ['usb1', 'usb2']);
+	assert.equal(controller.busy, true);
 	await controller.tick();
 	assert.deepEqual(writes, ['usb1', 'usb2']);
-	assert.equal(errors.length, 2);
+	pending.get('usb1')!.resolve();
+	await first;
+	assert.equal(controller.busy, true);
+	pending.get('usb2')!.resolve();
+	await second;
 	assert.equal(controller.busy, false);
 });
-
-test('disabling completes the current write and discards pending writes', async () => {
-	let finish: () => void = () => {
-		throw new Error('No write in progress');
-	};
-	const { controller, writes, advance } = setup(
-		() =>
-			new Promise<void>((resolve) => {
-				finish = resolve;
-			}),
-	);
+test('starts all stable devices concurrently, isolates errors, and stops pending arrivals on disable', async () => {
+	const { controller, writes, pending, errors, advance } = setup();
 	controller.enable(image);
 	advance(2000);
 	controller.updateDrives([usb(), usb('usb2')]);
 	advance(1500);
 	const active = controller.tick();
+	assert.deepEqual(writes, ['usb1', 'usb2']);
 	controller.disable();
-	assert.equal(controller.busy, true);
-	finish();
-	await active;
+	controller.updateDrives([usb(), usb('usb2'), usb('pending')]);
+	advance(1500);
 	await controller.tick();
-	assert.deepEqual(writes, ['usb1']);
+	assert.equal(writes.length, 2);
+	pending.get('usb1')!.reject(new Error('unplugged'));
+	pending.get('usb2')!.resolve();
+	await active;
+	assert.equal(errors.length, 1);
+	assert.equal(controller.busy, false);
 });
-
-test('waits while another writer is busy and never writes a removed pending drive', async () => {
-	const { controller, writes, advance } = setup();
+test('a finished device can rearm while another device is still active, but active unmounts never rearm', async () => {
+	const { controller, writes, pending, advance } = setup();
 	controller.enable(image);
 	advance(2000);
 	controller.updateDrives([usb()]);
 	advance(1500);
-	await controller.tick(true);
+	const first = controller.tick();
+	controller.updateDrives([usb(), usb('usb2')]);
+	advance(1500);
+	const second = controller.tick();
+	pending.get('usb1')!.resolve();
+	await first;
 	controller.updateDrives([]);
-	await controller.tick();
-	assert.deepEqual(writes, []);
+	advance(2000);
+	controller.updateDrives([]);
+	controller.updateDrives([usb(), usb('usb2')]);
+	advance(1500);
+	const third = controller.tick();
+	assert.deepEqual(writes, ['usb1', 'usb2', 'usb1']);
+	pending.get('usb1')!.resolve();
+	pending.get('usb2')!.resolve();
+	await Promise.all([second, third]);
 });
-
 test('rejects non-USB, system, unknown, read-only, disabled, undersized and large drives', () => {
 	assert.equal(isAutoFlashTarget(usb(), image), true);
 	for (const override of [

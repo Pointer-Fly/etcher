@@ -135,8 +135,15 @@ async function connectToChildProcess(
 
 		ws.on('open', () => {
 			const emit = (type: string, payload: any) => {
-				ws.send(JSON.stringify({ type, payload }));
+				if (ws.readyState === WebSocket.OPEN) {
+					ws.send(JSON.stringify({ type, payload }));
+				}
 			};
+			ws.on('close', () => {
+				stopHeartbeat();
+				messagesHandler.disconnect?.();
+				reject(new Error('Writer connection closed'));
+			});
 
 			emit('ready', {});
 
@@ -186,12 +193,16 @@ async function connectToChildProcess(
 
 async function spawnChildAndConnect({
 	withPrivileges,
+	serverPort,
 }: {
 	withPrivileges: boolean;
+	serverPort?: string;
 }): Promise<ChildApi> {
 	const etcherServerAddress = process.env.ETCHER_SERVER_ADDRESS ?? '127.0.0.1'; // localhost
 	const etcherServerPort =
-		process.env.ETCHER_SERVER_PORT ?? withPrivileges ? '3435' : '3434';
+		serverPort ??
+		process.env.ETCHER_SERVER_PORT ??
+		(withPrivileges ? '3435' : '3434');
 	const etcherServerId =
 		process.env.ETCHER_SERVER_ID ??
 		`etcher-${Math.random().toString(36).substring(7)}`;
@@ -225,12 +236,12 @@ async function spawnChildAndConnect({
 	try {
 		let retry = 0;
 		while (retry < connectionRetryAttempts) {
-			const { emit, registerHandler, failed } = await connectToChildProcess(
+			const connection = await connectToChildProcess(
 				etcherServerAddress,
 				etcherServerPort,
 				etcherServerId,
 			);
-			if (failed) {
+			if (connection.failed || !('emit' in connection)) {
 				retry++;
 				console.log(
 					`Connection to sidecar flasher process attempt ${retry} / ${connectionRetryAttempts} failed; retrying in ${connectionRetryDelay}ms...`,
@@ -240,7 +251,7 @@ async function spawnChildAndConnect({
 				);
 				continue;
 			}
-			return { failed, emit, registerHandler };
+			return connection;
 		}
 		// TODO: raised an error to the user if we reach this point
 		throw new Error('Connection to sidecar flasher process timed out');

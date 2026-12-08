@@ -1,6 +1,13 @@
 const translation = {
 	translation: {
 		autoFlash: {
+			targetCount: 'USB targets: {{count}}',
+			deviceProgress: 'USB device progress',
+			sharedProgress:
+				'Independent progress for each USB device. New insertions start without waiting.',
+			cancelBatch: 'Cancel all',
+			batchResult:
+				'Batch finished: {{successful}} succeeded, {{failed}} failed, {{cancelled}} cancelled.',
 			title: 'Automatic flashing',
 			active: 'Enabled',
 			inactive: 'Off',
@@ -31,9 +38,9 @@ const translation = {
 			stopping: 'Automatic flashing is off. Finishing the current write…',
 			hint: 'Select an image to enable automatic USB flashing.',
 			notice:
-				'New USB drives will be erased. Existing drives and drives with compatibility warnings are excluded.',
+				'New compatible USB drives will be erased and flashed independently, including while other devices are writing.',
 			confirm:
-				'Every compatible USB drive inserted after enabling this mode will be erased and flashed with the selected image. Existing drives are ignored. Unplug completed drives before inserting the next one. Stop auto flash to change the image. Stop auto flash finishes the current write; Cancel stops it.',
+				'New compatible USB drives inserted after enabling this mode will be erased and flashed independently. Existing drives are ignored. New insertions start while other devices are writing. Stop finishes active writes; Cancel all stops active writes.',
 			waiting: 'Preparing (2 seconds), then waiting for a new USB drive…',
 			writing: 'Flashing {{drive}}…',
 			completed: '{{drive}} completed.',

@@ -1,24 +1,26 @@
 import * as i18next from 'i18next';
+import type * as sdk from 'etcher-sdk';
 import { AutoFlashController } from '../../../shared/auto-flash';
 import type { DrivelistDrive } from '../../../shared/drive-constraints';
 import type { SourceMetadata } from '../../../shared/typings/source-selector';
-import * as availableDrives from '../models/available-drives';
 import * as flashState from '../models/flash-state';
-import * as selection from '../models/selection-state';
 import * as imageWriter from './image-writer';
 import * as notification from '../os/notification';
 
-let latestDrives: DrivelistDrive[] = [];
-let message = '';
+type Phase = 'writing' | 'completed' | 'failed' | 'cancelled';
+interface Task {
+	drive: DrivelistDrive;
+	phase: Phase;
+	progress?: sdk.multiWrite.MultiDestinationProgress;
+	abort: AbortController;
+	missingSince?: number;
+}
+const tasks = new Map<string, Task>();
 let ready = false;
 let lastSnapshot = Date.now();
 let successCount = 0;
 let skipVerification = false;
-let selectedDrive = '';
-let cyclePhase: 'waiting' | 'writing' | 'completed' | 'failed' | 'cancelled' =
-	'waiting';
-let cycleDrive: DrivelistDrive | undefined;
-let missingSince: number | undefined;
+let message = '';
 let lastResult:
 	| { kind: 'success' | 'error' | 'cancelled'; message: string }
 	| undefined;
@@ -26,115 +28,119 @@ const listeners = new Set<() => void>();
 function publish() {
 	listeners.forEach((listener) => listener());
 }
+function running() {
+	return [...tasks.values()].some((task) => task.phase === 'writing');
+}
 
 export const controller = new AutoFlashController(
 	async (image, drive) => {
 		const verify = !skipVerification;
-		cyclePhase = 'writing';
-		cycleDrive = drive;
-		missingSince = undefined;
+		const wasRunning = running();
+		const task: Task = {
+			drive,
+			phase: 'writing',
+			abort: new AbortController(),
+		};
+		tasks.set(drive.device, task);
 		lastResult = undefined;
-		flashState.resetState();
-		availableDrives.setDrives(latestDrives);
-		selection.deselectAllDrives();
-		selection.selectDrive(drive.device);
-		selectedDrive = `${drive.description || drive.displayName || drive.device} (${drive.device})`;
-		message = i18next.t('autoFlash.writing', { drive: drive.description });
+		if (!wasRunning) {
+			flashState.resetState();
+			flashState.setFlashingFlag();
+		}
+		message = i18next.t('autoFlash.writing', {
+			drive: drive.description || drive.device,
+		});
 		publish();
-		await imageWriter.flash(image, [drive], undefined, { verify });
-		const result = flashState.getFlashResults();
-		const outcome = result.cancelled
-			? 'cancelled'
-			: result.results?.devices?.successful > 0 &&
-				  !result.results?.devices?.failed &&
-				  !result.results?.errors?.length &&
-				  !result.skip
-				? 'completed'
-				: 'failed';
-		message = i18next.t(`autoFlash.${outcome}`, { drive: drive.description });
-		cyclePhase = outcome;
-		if (outcome === 'completed') {
-			successCount++;
-			lastResult = {
-				kind: 'success',
-				message: i18next.t(
+		try {
+			const result = await imageWriter.flashDevice(
+				image,
+				drive,
+				(progress) => {
+					task.progress = progress;
+					flashState.setProgressState(progress);
+					publish();
+				},
+				{ verify, signal: task.abort.signal },
+			);
+			task.phase = result.cancelled
+				? 'cancelled'
+				: !result.skip &&
+					  result.results?.devices?.successful === 1 &&
+					  !result.results.devices.failed &&
+					  !result.results.errors.length
+					? 'completed'
+					: 'failed';
+			if (task.phase === 'completed') {
+				successCount++;
+				message = i18next.t(
 					verify ? 'autoFlash.success' : 'autoFlash.successUnverified',
-					{
-						drive: selectedDrive,
-					},
-				),
-			};
-			// Desktop notifications supplement the persistent in-app result.
-			void notification
-				.send(
-					i18next.t('autoFlash.successTitle'),
-					lastResult.message,
-					'media/icon.png',
-				)
-				.catch(console.warn);
-		} else {
+					{ drive: drive.description || drive.device },
+				);
+				lastResult = { kind: 'success', message };
+				void notification
+					.send(i18next.t('autoFlash.successTitle'), message, 'media/icon.png')
+					.catch(console.warn);
+			} else {
+				message = i18next.t(`autoFlash.${task.phase}`, {
+					drive: drive.description || drive.device,
+				});
+				lastResult = {
+					kind: task.phase === 'cancelled' ? 'cancelled' : 'error',
+					message,
+				};
+			}
+		} catch (error) {
+			task.phase = task.abort.signal.aborted ? 'cancelled' : 'failed';
+			message = i18next.t('autoFlash.error', {
+				error: error instanceof Error ? error.message : String(error),
+			});
 			lastResult = {
-				kind: outcome === 'cancelled' ? 'cancelled' : 'error',
+				kind: task.phase === 'cancelled' ? 'cancelled' : 'error',
 				message,
 			};
+		} finally {
+			if (!running()) {
+				flashState.unsetFlashingFlag({ cancelled: task.phase === 'cancelled' });
+			}
+			publish();
 		}
-		if (!controller.enabled && !result.cancelled) {
-			message = `${message} ${i18next.t('autoFlash.stopped')}`;
-		}
-		if (result.cancelled) {
-			controller.disable();
-		}
-		selection.deselectAllDrives();
-		publish();
 	},
 	(error) => {
-		cyclePhase = 'failed';
-		message = i18next.t('autoFlash.error', {
-			error: error instanceof Error ? error.message : String(error),
-		});
-		lastResult = { kind: 'error', message };
-		selection.deselectAllDrives();
-		publish();
+		console.error(error);
 	},
 );
 
 export function updateDrives(drives: DrivelistDrive[]) {
 	lastSnapshot = Date.now();
-	latestDrives = drives;
 	controller.updateDrives(drives);
-	if (cycleDrive && cyclePhase !== 'writing' && !controller.busy) {
-		if (drives.some((drive) => drive.device === cycleDrive?.device)) {
-			missingSince = undefined;
+	for (const [device, task] of tasks) {
+		if (
+			task.phase === 'writing' ||
+			drives.some((drive) => drive.device === device)
+		) {
+			task.missingSince = undefined;
 		} else {
-			missingSince ??= Date.now();
-			if (Date.now() - missingSince >= 2000) {
-				cyclePhase = 'waiting';
-				cycleDrive = undefined;
-				selectedDrive = '';
-				lastResult = undefined;
-				missingSince = undefined;
-				if (controller.enabled) {
-					message = i18next.t('autoFlash.readyNext');
-				}
-				publish();
+			task.missingSince ??= Date.now();
+			if (Date.now() - task.missingSince >= 2000) {
+				tasks.delete(device);
 			}
 		}
 	}
+	if (!tasks.size && controller.enabled) {
+		message = i18next.t('autoFlash.readyNext');
+		lastResult = undefined;
+	}
+	publish();
 }
-
 export function enable(image: SourceMetadata) {
-	if (!ready || flashState.isFlashing()) {
+	if (!ready || controller.busy || flashState.isFlashing()) {
 		return;
 	}
+	tasks.clear();
 	controller.enable(image);
-	selectedDrive = '';
-	cyclePhase = 'waiting';
-	cycleDrive = undefined;
-	missingSince = undefined;
 	message = i18next.t('autoFlash.waiting');
 	publish();
 }
-
 export function disable() {
 	controller.disable();
 	message = i18next.t(
@@ -142,38 +148,66 @@ export function disable() {
 	);
 	publish();
 }
-
+export function cancelAll() {
+	disable();
+	for (const task of tasks.values()) {
+		if (task.phase === 'writing') {
+			task.abort.abort();
+		}
+	}
+}
 export function getState() {
+	const entries = [...tasks.values()];
+	const active = running();
+	const cyclePhase = active
+		? 'writing'
+		: entries.some((task) => task.phase === 'failed')
+			? 'failed'
+			: entries.some((task) => task.phase === 'cancelled')
+				? 'cancelled'
+				: entries.length
+					? 'completed'
+					: 'waiting';
 	return {
 		enabled: controller.enabled,
 		busy: controller.busy,
-		message,
 		ready,
+		message,
 		successCount,
 		skipVerification,
-		selectedDrive,
 		lastResult,
+		selectedDrive: entries
+			.map(
+				({ drive }) => `${drive.description || drive.device} (${drive.device})`,
+			)
+			.join(', '),
 		cyclePhase,
-		cycleDrive,
+		cycleDrive: entries[0]?.drive,
+		cycleDrives: entries.map((task) => task.drive),
+		failedDevices: entries
+			.filter((task) => task.phase === 'failed')
+			.map((task) => task.drive.device),
+		deviceProgress: entries.map((task) => ({
+			device: task.drive.device,
+			progress: task.progress,
+		})),
+		deviceResults: entries
+			.filter((task) => task.phase !== 'writing')
+			.map((task) => ({ drive: task.drive, phase: task.phase })),
 	};
 }
-
 export function setSkipVerification(value: boolean) {
-	if (controller.busy || flashState.isFlashing()) {
-		return;
+	if (!controller.busy && !flashState.isFlashing()) {
+		skipVerification = value;
+		publish();
 	}
-	skipVerification = value;
-	publish();
 }
-
 export function resetSuccessCount() {
-	if (controller.busy || flashState.isFlashing()) {
-		return;
+	if (!controller.busy && !flashState.isFlashing()) {
+		successCount = 0;
+		publish();
 	}
-	successCount = 0;
-	publish();
 }
-
 export function setScannerReady(value: boolean) {
 	ready = value;
 	if (!ready) {
@@ -182,17 +216,17 @@ export function setScannerReady(value: boolean) {
 	}
 	publish();
 }
-
 export function subscribe(listener: () => void) {
 	listeners.add(listener);
 	return () => {
 		listeners.delete(listener);
 	};
 }
-
 setInterval(() => {
 	if (ready && Date.now() - lastSnapshot > 5000) {
 		setScannerReady(false);
 	}
-	void controller.tick(flashState.isFlashing()).finally(publish);
+	void controller
+		.tick(flashState.isFlashing() && !controller.busy)
+		.finally(publish);
 }, 500);

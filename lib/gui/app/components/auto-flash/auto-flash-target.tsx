@@ -51,7 +51,10 @@ export function AutoFlashTarget({
 	percentage?: number;
 }) {
 	const phase = state.cyclePhase;
-	const name = state.cycleDrive?.description || state.cycleDrive?.device || '';
+	const name =
+		state.cycleDrives.length > 1
+			? i18next.t('autoFlash.targetCount', { count: state.cycleDrives.length })
+			: state.selectedDrive;
 	const title =
 		phase === 'writing' ? name : i18next.t(`autoFlash.cycle.${phase}`);
 	const detail =

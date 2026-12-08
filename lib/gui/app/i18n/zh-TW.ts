@@ -1,6 +1,12 @@
 const translation = {
 	translation: {
 		autoFlash: {
+			targetCount: 'USB 裝置：{{count}} 台',
+			deviceProgress: 'USB 裝置進度',
+			sharedProgress: '每台裝置獨立進度；新插入的裝置不需等待其他裝置完成。',
+			cancelBatch: '取消全部',
+			batchResult:
+				'本批完成：成功 {{successful}} 台，失敗 {{failed}} 台，取消 {{cancelled}} 台。',
 			title: '自動燒錄模式',
 			active: '已開啟',
 			inactive: '已關閉',
@@ -29,9 +35,10 @@ const translation = {
 			stopped: '自動燒錄已關閉。',
 			stopping: '自動模式已關閉，目前燒錄將繼續完成…',
 			hint: '選擇映像檔後，可開啟 USB 隨身碟自動燒錄。',
-			notice: '新插入的 USB 磁碟將被清空。已連接及有相容性警告的磁碟會被略過。',
+			notice:
+				'新插入的合格 USB 磁碟將被清空並獨立燒錄，其他裝置正在燒錄時也可插入新裝置。',
 			confirm:
-				'開啟後，新插入的每個合格 USB 磁碟都會被清空並寫入目前映像檔。已連接的磁碟不會燒錄。請拔下已完成的隨身碟，再插入下一個。更換映像檔需先關閉自動模式。關閉自動模式會完成目前燒錄；按取消可中止目前燒錄。',
+				'開啟後，新插入的每個合格 USB 磁碟都會被清空並獨立寫入目前映像檔。已連接的磁碟不會燒錄。新插入的裝置不需等待其他裝置完成。關閉會完成正在執行的燒錄；取消全部會中止所有正在執行的燒錄。',
 			waiting: '正在準備（2 秒），接著等待插入新的 USB 隨身碟…',
 			writing: '正在燒錄 {{drive}}…',
 			completed: '{{drive}} 燒錄完成。',

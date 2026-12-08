@@ -23,6 +23,7 @@ import prettyBytes from 'pretty-bytes';
 import * as React from 'react';
 import * as i18next from 'i18next';
 import { Alert, Flex } from 'rendition';
+import { AutoFlashDevices } from '../../components/auto-flash/auto-flash-devices';
 import { AutoFlash } from '../../components/auto-flash/auto-flash';
 import { AutoFlashTarget } from '../../components/auto-flash/auto-flash-target';
 import * as autoFlash from '../../modules/auto-flash';
@@ -223,6 +224,20 @@ export class MainPage extends React.Component<
 
 	private renderMain() {
 		const state = flashState.getFlashState();
+		if (
+			this.state.autoFlashActive &&
+			this.state.autoFlashState.cycleDrives.length
+		) {
+			return (
+				<AutoFlashDevices
+					state={this.state.autoFlashState}
+					imageName={this.state.imageName || ''}
+					onCancel={() => {
+						autoFlash.cancelAll();
+					}}
+				/>
+			);
+		}
 		const shouldDriveStepBeDisabled = !this.state.hasImage;
 		const shouldFlashStepBeDisabled =
 			!this.state.hasImage ||

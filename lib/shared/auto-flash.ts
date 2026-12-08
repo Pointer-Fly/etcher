@@ -21,7 +21,8 @@ export function isAutoFlashTarget(
 // clearing the UI drive list or unmounting during a write must not rearm it.
 export class AutoFlashController {
 	public enabled = false;
-	public busy = false;
+	private active = new Set<string>();
+	public get busy() { return this.active.size > 0; }
 	private image?: SourceMetadata;
 	private drives: DrivelistDrive[] = [];
 	private consumed = new Set<string>();
@@ -60,7 +61,7 @@ export class AutoFlashController {
 		const now = this.now();
 		const present = new Set(drives.map((drive) => drive.device));
 		for (const device of this.consumed) {
-			if (present.has(device) || this.busy) {
+			if (present.has(device) || this.active.has(device)) {
 				this.missingSince.delete(device);
 			} else {
 				const since = this.missingSince.get(device) ?? now;
@@ -89,7 +90,6 @@ export class AutoFlashController {
 	public async tick(externallyBusy = false) {
 		if (
 			!this.enabled ||
-			this.busy ||
 			externallyBusy ||
 			!this.image ||
 			this.now() < this.armAt
@@ -97,24 +97,25 @@ export class AutoFlashController {
 			return;
 		}
 		const image = this.image;
-		const drive = this.drives.find(
+		const drives = this.drives.filter(
 			(candidate) =>
 				!this.consumed.has(candidate.device) &&
 				this.now() - (this.firstSeen.get(candidate.device) ?? this.now()) >=
 					1500 &&
 				isAutoFlashTarget(candidate, image),
 		);
-		if (!drive) {
+		if (!drives.length) {
 			return;
 		}
-		this.consumed.add(drive.device);
-		this.busy = true;
-		try {
-			await this.write(image, drive);
-		} catch (error) {
-			this.onError(error);
-		} finally {
-			this.busy = false;
+		// Reserve every target before awaiting independent writers.
+		for (const drive of drives) {
+			this.consumed.add(drive.device);
 		}
+		for (const drive of drives) { this.active.add(drive.device); }
+		await Promise.all(drives.map(async (drive) => {
+			try { await this.write(image, drive); }
+			catch (error) { this.onError(error); }
+			finally { this.active.delete(drive.device); }
+		}));
 	}
 }

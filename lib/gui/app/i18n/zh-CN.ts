@@ -1,6 +1,12 @@
 const translation = {
 	translation: {
 		autoFlash: {
+			targetCount: 'USB 设备：{{count}} 台',
+			deviceProgress: 'USB 设备进度',
+			sharedProgress: '每台设备独立进度；新插入的设备无需等待其他设备完成。',
+			cancelBatch: '取消全部',
+			batchResult:
+				'本批完成：成功 {{successful}} 台，失败 {{failed}} 台，取消 {{cancelled}} 台。',
 			title: '自动烧录模式',
 			active: '已开启',
 			inactive: '已关闭',
@@ -30,9 +36,9 @@ const translation = {
 			stopping: '自动模式已关闭，当前烧录将继续完成…',
 			hint: '选择镜像后，可开启 U 盘自动烧录。',
 			notice:
-				'新插入的 U 盘将被清空。已连接的磁盘和存在兼容性警告的磁盘会被跳过。',
+				'新插入的合格 USB 磁盘将被清空并独立烧录，其他设备正在烧录时也可插入新设备。',
 			confirm:
-				'开启后，新插入的每个合格 USB 磁盘都会被清空并写入当前镜像。已连接的磁盘不会烧录。请拔下已完成的 U 盘，再插入下一块。更换镜像需先关闭自动模式。关闭自动模式会完成当前烧录；点击取消可中止当前烧录。',
+				'开启后，新插入的每个合格 USB 磁盘都会被清空并独立写入当前镜像。已连接的磁盘不会烧录。新插入的设备无需等待其他设备完成。关闭自动模式会完成正在执行的烧录；取消全部会中止所有正在执行的烧录。',
 			waiting: '正在准备（2 秒），随后等待插入新的 U 盘…',
 			writing: '正在烧录 {{drive}}…',
 			completed: '{{drive}} 烧录完成。',

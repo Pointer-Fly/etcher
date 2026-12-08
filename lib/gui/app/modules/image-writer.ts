@@ -23,12 +23,16 @@ import * as flashState from '../models/flash-state';
 import * as settings from '../models/settings';
 import * as windowProgress from '../os/window-progress';
 import { spawnChildAndConnect } from './api';
+import { createServer } from 'net';
 
 let cancelEmitter: (type: string) => void | undefined;
 export interface FlashOptions {
 	verify?: boolean;
+	onDeviceFail?: (device: DrivelistDrive) => void;
+	serverPort?: string;
+	signal?: AbortSignal;
 }
-interface FlashResults {
+export interface FlashResults {
 	skip?: boolean;
 	cancelled?: boolean;
 	results?: {
@@ -46,27 +50,37 @@ async function performWrite(
 	drives: DrivelistDrive[],
 	onProgress: sdk.multiWrite.OnProgressFunction,
 	options: FlashOptions = {},
-): Promise<{ cancelled?: boolean }> {
+): Promise<FlashResults> {
+	if (options.signal?.aborted) {
+		return { cancelled: true };
+	}
 	const { autoBlockmapping, decompressFirst } = await settings.getAll();
+	if (options.signal?.aborted) {
+		return { cancelled: true };
+	}
 
 	// Spawn the child process with privileges and wait for the connection to be made
 	const { emit, registerHandler } = await spawnChildAndConnect({
 		withPrivileges: true,
+		serverPort: options.serverPort,
 	});
 
 	return await new Promise((resolve, reject) => {
 		// if the connection failed, reject the promise
 
 		const flashResults: FlashResults = {};
+		const abort = () => emit('cancel', 'cancel');
 
 		const onFail = ({ device, error }: { device: any; error: any }) => {
 			console.log('fail event');
 			console.log(device);
 			console.log(error);
-			if (device.devicePath) {
+			if (device?.device) {
 				flashState.addFailedDeviceError({ device, error });
+				options.onDeviceFail?.(device);
 			}
-			finish();
+			// A destination failure is non-fatal. Other devices are still writing;
+			// keep the batch locked until the helper sends its final result.
 		};
 
 		const onDone = (payload: any) => {
@@ -93,6 +107,7 @@ async function performWrite(
 		};
 
 		const finish = () => {
+			options.signal?.removeEventListener('abort', abort);
 			console.log('Flash results', flashResults);
 
 			// The flash wasn't cancelled and we didn't get a 'done' event
@@ -121,7 +136,18 @@ async function performWrite(
 		registerHandler('abort', onAbort);
 		registerHandler('skip', onSkip);
 
-		cancelEmitter = (cancelStatus: string) => emit('cancel', cancelStatus);
+		if (!options.serverPort) {
+			cancelEmitter = (cancelStatus: string) => emit('cancel', cancelStatus);
+		}
+		registerHandler('error', (error: any) => {
+			options.signal?.removeEventListener('abort', abort);
+			reject(errors.fromJSON(error));
+		});
+		registerHandler('disconnect', () => {
+			options.signal?.removeEventListener('abort', abort);
+			reject(new Error('Writer connection closed before a final result'));
+		});
+		options.signal?.addEventListener('abort', abort, { once: true });
 
 		// Now that we know we're connected we can instruct the child process to start the write
 		const parameters = {
@@ -133,10 +159,57 @@ async function performWrite(
 			verify: options.verify !== false,
 		};
 		console.log('params', parameters);
-		emit('write', parameters);
+		if (options.signal?.aborted) {
+			abort();
+		} else {
+			emit('write', parameters);
+		}
 	});
 
 	// The process continue in the event handler
+}
+
+// Each automatic target has its own helper, port, cancellation and progress.
+const reservedPorts = new Set<number>();
+async function reservePort(): Promise<number> {
+	const port = await new Promise<number>((resolve, reject) => {
+		const server = createServer();
+		server.once('error', reject);
+		server.listen(0, '127.0.0.1', () => {
+			const address = server.address();
+			if (!address || typeof address === 'string') {
+				server.close();
+				reject(new Error('No writer port'));
+				return;
+			}
+			server.close((error) => (error ? reject(error) : resolve(address.port)));
+		});
+	});
+	if (reservedPorts.has(port)) {
+		return reservePort();
+	}
+	reservedPorts.add(port);
+	return port;
+}
+
+export async function flashDevice(
+	image: SourceMetadata,
+	drive: DrivelistDrive,
+	onProgress: sdk.multiWrite.OnProgressFunction,
+	options: FlashOptions,
+) {
+	if (options.signal?.aborted) {
+		return { cancelled: true } as FlashResults;
+	}
+	const port = await reservePort();
+	try {
+		return await performWrite(image, [drive], onProgress, {
+			...options,
+			serverPort: String(port),
+		});
+	} finally {
+		reservedPorts.delete(port);
+	}
 }
 
 /**
