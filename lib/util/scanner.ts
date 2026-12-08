@@ -1,4 +1,4 @@
-import { scanner as driveScanner } from './drive-scanner';
+import { scanner as driveScanner, blockDeviceAdapter } from './drive-scanner';
 import * as sdk from 'etcher-sdk';
 import type { DrivelistDrive } from '../shared/drive-constraints';
 import outdent from 'outdent';
@@ -8,6 +8,14 @@ import { emitDrives, emitScannerStatus } from './api';
 
 let availableDrives: DrivelistDrive[] = [];
 let scanning = false;
+
+// USB disk flashing only needs the block-device scan. Optional USB boot
+// adapters may emit readiness before scanning starts or be unavailable.
+blockDeviceAdapter.on('ready', () => {
+	if (scanning) {
+		emitScannerStatus(true);
+	}
+});
 
 export function hasAvailableDrives() {
 	return availableDrives.length > 0;
@@ -182,11 +190,7 @@ const startScanning = () => {
 	scanning = true;
 	driveScanner.on('attach', (drive) => addDrive(drive));
 	driveScanner.on('detach', (drive) => removeDrive(drive));
-	void driveScanner.start().then(() => {
-		if (scanning) {
-			emitScannerStatus(true);
-		}
-	});
+	void driveScanner.start();
 	// Full snapshots distinguish real removals from UI resets after flashing.
 	if (snapshotTimer === undefined) {
 		snapshotTimer = setInterval(() => emitDrives(getDrives()), 1000);

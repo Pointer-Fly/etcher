@@ -26,6 +26,8 @@ jobs:
         run: npx tsc --project tsconfig.sidecar.json --noEmit
       - name: Build Windows x64 installer and ZIP
         run: npm run make -- --platform=win32 --arch=x64
+      - name: Smoke test packaged scanner (read only)
+        run: npm run test:package -- out/Etcher-win32-x64
       - name: Create checksums
         shell: pwsh
         run: |

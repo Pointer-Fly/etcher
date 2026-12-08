@@ -22,11 +22,10 @@ import {
 } from 'etcher-sdk/build/scanner/adapters';
 import { geteuid, platform } from 'process';
 
-const adapters: Adapter[] = [
-	new BlockDeviceAdapter({
-		includeSystemDrives: () => true,
-	}),
-];
+export const blockDeviceAdapter = new BlockDeviceAdapter({
+	includeSystemDrives: () => true,
+});
+const adapters: Adapter[] = [blockDeviceAdapter];
 
 // Can't use permissions.isElevated() here as it returns a promise and we need to set
 // module.exports = scanner right now.
@@ -35,10 +34,17 @@ if (platform !== 'linux' || (geteuid && geteuid() === 0)) {
 }
 
 if (platform === 'win32') {
-	const {
-		DriverlessDeviceAdapter: driverless,
-	} = require('etcher-sdk/build/scanner/adapters/driverless');
-	adapters.push(new driverless());
+	try {
+		// This optional native dependency can be absent in packaged builds.
+		// Check it before starting the adapter's asynchronous scan loop.
+		require('winusb-driver-generator');
+		const {
+			DriverlessDeviceAdapter: driverless,
+		} = require('etcher-sdk/build/scanner/adapters/driverless');
+		adapters.push(new driverless());
+	} catch {
+		console.warn('Optional WinUSB driver discovery is unavailable');
+	}
 }
 
 export const scanner = new sdk.scanner.Scanner(adapters);
