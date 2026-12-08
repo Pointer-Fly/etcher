@@ -2,6 +2,14 @@ const translation = {
 	translation: {
 		autoFlash: {
 			title: 'Automatic flashing',
+			successTitle: 'Automatic flash successful',
+			success: 'Flash successful! {{drive}} has been written and verified.',
+			successUnverified:
+				'Flash successful! {{drive}} has been written (verification skipped).',
+			successCount: 'Successful this session: {{count}}',
+			resetCount: 'Reset',
+			selected: 'Automatically selected {{drive}}',
+			skipVerification: 'Skip verification (write only)',
 			enable: 'Enable auto flash',
 			disable: 'Stop auto flash',
 			stopped: 'Automatic flashing is off.',

@@ -6,11 +6,18 @@ import * as availableDrives from '../models/available-drives';
 import * as flashState from '../models/flash-state';
 import * as selection from '../models/selection-state';
 import * as imageWriter from './image-writer';
+import * as notification from '../os/notification';
 
 let latestDrives: DrivelistDrive[] = [];
 let message = '';
 let ready = false;
 let lastSnapshot = Date.now();
+let successCount = 0;
+let skipVerification = false;
+let selectedDrive = '';
+let lastResult:
+	| { kind: 'success' | 'error' | 'cancelled'; message: string }
+	| undefined;
 const listeners = new Set<() => void>();
 function publish() {
 	listeners.forEach((listener) => listener());
@@ -18,22 +25,50 @@ function publish() {
 
 export const controller = new AutoFlashController(
 	async (image, drive) => {
+		const verify = !skipVerification;
 		flashState.resetState();
 		availableDrives.setDrives(latestDrives);
 		selection.deselectAllDrives();
 		selection.selectDrive(drive.device);
+		selectedDrive = `${drive.description || drive.displayName || drive.device} (${drive.device})`;
 		message = i18next.t('autoFlash.writing', { drive: drive.description });
 		publish();
-		await imageWriter.flash(image, [drive]);
+		await imageWriter.flash(image, [drive], undefined, { verify });
 		const result = flashState.getFlashResults();
 		const outcome = result.cancelled
 			? 'cancelled'
 			: result.results?.devices?.successful > 0 &&
 				  !result.results?.devices?.failed &&
+				  !result.results?.errors?.length &&
 				  !result.skip
 				? 'completed'
 				: 'failed';
 		message = i18next.t(`autoFlash.${outcome}`, { drive: drive.description });
+		if (outcome === 'completed') {
+			successCount++;
+			lastResult = {
+				kind: 'success',
+				message: i18next.t(
+					verify ? 'autoFlash.success' : 'autoFlash.successUnverified',
+					{
+						drive: selectedDrive,
+					},
+				),
+			};
+			// Desktop notifications supplement the persistent in-app result.
+			void notification
+				.send(
+					i18next.t('autoFlash.successTitle'),
+					lastResult.message,
+					'media/icon.png',
+				)
+				.catch(console.warn);
+		} else {
+			lastResult = {
+				kind: outcome === 'cancelled' ? 'cancelled' : 'error',
+				message,
+			};
+		}
 		if (!controller.enabled && !result.cancelled) {
 			message = `${message} ${i18next.t('autoFlash.stopped')}`;
 		}
@@ -47,6 +82,8 @@ export const controller = new AutoFlashController(
 		message = i18next.t('autoFlash.error', {
 			error: error instanceof Error ? error.message : String(error),
 		});
+		lastResult = { kind: 'error', message };
+		selection.deselectAllDrives();
 		publish();
 	},
 );
@@ -62,6 +99,7 @@ export function enable(image: SourceMetadata) {
 		return;
 	}
 	controller.enable(image);
+	selectedDrive = '';
 	message = i18next.t('autoFlash.waiting');
 	publish();
 }
@@ -75,7 +113,32 @@ export function disable() {
 }
 
 export function getState() {
-	return { enabled: controller.enabled, busy: controller.busy, message, ready };
+	return {
+		enabled: controller.enabled,
+		busy: controller.busy,
+		message,
+		ready,
+		successCount,
+		skipVerification,
+		selectedDrive,
+		lastResult,
+	};
+}
+
+export function setSkipVerification(value: boolean) {
+	if (controller.busy || flashState.isFlashing()) {
+		return;
+	}
+	skipVerification = value;
+	publish();
+}
+
+export function resetSuccessCount() {
+	if (controller.busy || flashState.isFlashing()) {
+		return;
+	}
+	successCount = 0;
+	publish();
 }
 
 export function setScannerReady(value: boolean) {

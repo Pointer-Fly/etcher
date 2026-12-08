@@ -25,6 +25,9 @@ import * as windowProgress from '../os/window-progress';
 import { spawnChildAndConnect } from './api';
 
 let cancelEmitter: (type: string) => void | undefined;
+export interface FlashOptions {
+	verify?: boolean;
+}
 interface FlashResults {
 	skip?: boolean;
 	cancelled?: boolean;
@@ -42,6 +45,7 @@ async function performWrite(
 	image: SourceMetadata,
 	drives: DrivelistDrive[],
 	onProgress: sdk.multiWrite.OnProgressFunction,
+	options: FlashOptions = {},
 ): Promise<{ cancelled?: boolean }> {
 	const { autoBlockmapping, decompressFirst } = await settings.getAll();
 
@@ -126,6 +130,7 @@ async function performWrite(
 			SourceType: image.SourceType,
 			autoBlockmapping,
 			decompressFirst,
+			verify: options.verify !== false,
 		};
 		console.log('params', parameters);
 		emit('write', parameters);
@@ -142,6 +147,7 @@ export async function flash(
 	drives: DrivelistDrive[],
 	// This function is a parameter so it can be mocked in tests
 	write = performWrite,
+	options: FlashOptions = {},
 ): Promise<void> {
 	if (flashState.isFlashing()) {
 		throw new Error('There is already a flash in progress');
@@ -155,7 +161,12 @@ export async function flash(
 
 	// start api and call the flasher
 	try {
-		const result = await write(image, drives, flashState.setProgressState);
+		const result = await write(
+			image,
+			drives,
+			flashState.setProgressState,
+			options,
+		);
 		console.log('got results', result);
 		await flashState.unsetFlashingFlag(result);
 		console.log('removed flashing flag');

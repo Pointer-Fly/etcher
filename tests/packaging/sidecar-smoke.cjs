@@ -12,12 +12,18 @@ async function smokeTest() {
 	const renderer = asar
 		.listPackage(archive)
 		.find((name) => /renderer.*main_window.*index\.js$/.test(name));
+	const rendererCode =
+		renderer &&
+		asar.extractFile(archive, renderer.replace(/^[/\\]/, '')).toString('utf8');
+	const requiredKeys = [
+		'autoFlash.enable',
+		'autoFlash.successCount',
+		'autoFlash.skipVerification',
+		'autoFlash.selected',
+	];
 	if (
-		!renderer ||
-		!asar
-			.extractFile(archive, renderer.replace(/^[/\\]/, ''))
-			.toString('utf8')
-			.includes('autoFlash.enable')
+		!rendererCode ||
+		!requiredKeys.every((key) => rendererCode.includes(key))
 	) {
 		throw new Error('Automatic flashing UI is missing from packaged renderer');
 	}

@@ -28,6 +28,7 @@ interface WriteOptions {
 	destinations: DrivelistDrive[];
 	autoBlockmapping: boolean;
 	decompressFirst: boolean;
+	verify?: boolean;
 	SourceType: string;
 	httpRequest?: any;
 }

@@ -225,7 +225,7 @@ export class MainPage extends React.Component<
 			!this.state.isFlashing || !this.state.isWebviewShowing;
 		return (
 			<Flex
-				m={`40px ${this.state.isWebviewShowing ? 35 : 55}px 18px ${this.state.isWebviewShowing ? 35 : 55}px`}
+				m={`16px ${this.state.isWebviewShowing ? 35 : 55}px 18px ${this.state.isWebviewShowing ? 35 : 55}px`}
 				flexDirection="column"
 			>
 				<Flex
@@ -369,7 +369,14 @@ export class MainPage extends React.Component<
 
 	public render() {
 		return (
-			<ThemedProvider style={{ height: '100%', width: '100%' }}>
+			<ThemedProvider
+				style={{
+					height: '100%',
+					width: '100%',
+					overflowY: 'auto',
+					overflowX: 'hidden',
+				}}
+			>
 				<Flex
 					justifyContent="space-between"
 					alignItems="center"

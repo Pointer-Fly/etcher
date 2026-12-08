@@ -118,7 +118,7 @@ async function write(options: WriteOptions) {
 		const results = await writeAndValidate({
 			source,
 			destinations: dests,
-			verify: true,
+			verify: options.verify !== false,
 			autoBlockmapping: options.autoBlockmapping,
 			decompressFirst: options.decompressFirst,
 			onProgress,

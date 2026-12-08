@@ -8,7 +8,7 @@ import type { DrivelistDrive } from '../../lib/shared/drive-constraints';
 import type { SourceMetadata } from '../../lib/shared/typings/source-selector';
 
 const image = {
-	path: 'controller:\\images\\test.img',
+	path: 'C:\\images\\test.img',
 	size: 1e9,
 	SourceType: 'File',
 } as SourceMetadata;
@@ -219,7 +219,7 @@ test('rejects non-USB, system, unknown, read-only, disabled, undersized and larg
 	assert.equal(isAutoFlashTarget(usb(), { ...image, drive: usb() }), false);
 	assert.equal(
 		isAutoFlashTarget(
-			usb('source', { mountpoints: [{ path: 'controller:\\images' }] }),
+			usb('source', { mountpoints: [{ path: 'C:\\images' }] }),
 			image,
 		),
 		false,

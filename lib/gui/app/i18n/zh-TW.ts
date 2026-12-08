@@ -2,6 +2,13 @@ const translation = {
 	translation: {
 		autoFlash: {
 			title: '自動燒錄模式',
+			successTitle: '自動燒錄成功',
+			success: '燒錄成功！{{drive}} 已完成寫入和驗證。',
+			successUnverified: '燒錄成功！{{drive}} 已完成寫入（已跳過驗證）。',
+			successCount: '本次成功：{{count}} 次',
+			resetCount: '歸零',
+			selected: '已自動選擇 {{drive}}',
+			skipVerification: '跳過驗證（僅寫入）',
 			enable: '開啟自動燒錄',
 			disable: '關閉自動燒錄',
 			stopped: '自動燒錄已關閉。',
