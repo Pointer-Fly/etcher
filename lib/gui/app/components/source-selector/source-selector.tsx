@@ -397,6 +397,9 @@ export class SourceSelector extends React.Component<
 				// noop
 			},
 			promise: (async () => {
+				if (this.props.flashing) {
+					return;
+				}
 				const sourcePath = isString(selected) ? selected : selected.device;
 				let metadata: SourceMetadata | undefined;
 				if (isString(selected)) {
@@ -476,7 +479,7 @@ export class SourceSelector extends React.Component<
 					};
 				}
 
-				if (metadata !== undefined) {
+				if (metadata !== undefined && !this.props.flashing) {
 					metadata.auth = auth;
 					metadata.SourceType = SourceType;
 					selectionState.selectSource(metadata);

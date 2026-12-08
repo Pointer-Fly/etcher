@@ -1,5 +1,25 @@
 const translation = {
 	translation: {
+		autoFlash: {
+			title: 'Automatic flashing',
+			enable: 'Enable auto flash',
+			disable: 'Stop auto flash',
+			stopped: 'Automatic flashing is off.',
+			stopping: 'Automatic flashing is off. Finishing the current write…',
+			hint: 'Select an image to enable automatic USB flashing.',
+			notice:
+				'New USB drives will be erased. Existing drives and drives with compatibility warnings are excluded.',
+			confirm:
+				'Every compatible USB drive inserted after enabling this mode will be erased and flashed with the selected image. Existing drives are ignored. Unplug completed drives before inserting the next one. Stop auto flash to change the image. Stop auto flash finishes the current write; Cancel stops it.',
+			waiting: 'Preparing (2 seconds), then waiting for a new USB drive…',
+			writing: 'Flashing {{drive}}…',
+			completed: '{{drive}} completed.',
+			failed:
+				'{{drive}} failed. Reinsert to retry, or insert the next USB drive.',
+			cancelled: 'Flashing cancelled. Automatic mode stopped.',
+			error: 'Flash failed: {{error}}. Waiting for the next USB drive.',
+			scannerStopped: 'Device scanner stopped. Automatic mode disabled.',
+		},
 		continue: 'Continue',
 		ok: 'OK',
 		cancel: 'Cancel',

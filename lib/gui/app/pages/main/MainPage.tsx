@@ -22,6 +22,8 @@ import * as path from 'path';
 import prettyBytes from 'pretty-bytes';
 import * as React from 'react';
 import { Alert, Flex } from 'rendition';
+import { AutoFlash } from '../../components/auto-flash/auto-flash';
+import * as autoFlash from '../../modules/auto-flash';
 import styled from 'styled-components';
 
 import FinishPage from '../../components/finish/finish';
@@ -126,6 +128,7 @@ interface MainPageStateFromStore {
 }
 
 interface MainPageState {
+	autoFlashActive: boolean;
 	current: 'main' | 'success';
 	isWebviewShowing: boolean;
 	hideSettings: boolean;
@@ -137,9 +140,12 @@ export class MainPage extends React.Component<
 	object,
 	MainPageState & MainPageStateFromStore
 > {
+	private unsubscribeStore?: () => void;
+	private unsubscribeAutoFlash?: () => void;
 	constructor(props: object) {
 		super(props);
 		this.state = {
+			autoFlashActive: false,
 			current: 'main',
 			isWebviewShowing: false,
 			hideSettings: true,
@@ -181,10 +187,20 @@ export class MainPage extends React.Component<
 	};
 
 	public async componentDidMount() {
-		observe(() => {
+		this.unsubscribeStore = observe(() => {
 			this.setState(this.stateHelper());
 		});
+		this.unsubscribeAutoFlash = autoFlash.subscribe(() => {
+			const { enabled, busy } = autoFlash.getState();
+			this.setState({ autoFlashActive: enabled || busy });
+		});
 		this.setState({ featuredProjectURL: await this.getFeaturedProjectURL() });
+	}
+
+	public componentWillUnmount() {
+		this.unsubscribeStore?.();
+		this.unsubscribeAutoFlash?.();
+		autoFlash.disable();
 	}
 
 	public componentDidUpdate(
@@ -202,12 +218,14 @@ export class MainPage extends React.Component<
 		const state = flashState.getFlashState();
 		const shouldDriveStepBeDisabled = !this.state.hasImage;
 		const shouldFlashStepBeDisabled =
-			!this.state.hasImage || !this.state.hasDrive;
+			!this.state.hasImage ||
+			!this.state.hasDrive ||
+			this.state.autoFlashActive;
 		const notFlashingOrSplitView =
 			!this.state.isFlashing || !this.state.isWebviewShowing;
 		return (
 			<Flex
-				m={`110px ${this.state.isWebviewShowing ? 35 : 55}px 18px ${this.state.isWebviewShowing ? 35 : 55}px`}
+				m={`40px ${this.state.isWebviewShowing ? 35 : 55}px 18px ${this.state.isWebviewShowing ? 35 : 55}px`}
 				flexDirection="column"
 			>
 				<Flex
@@ -218,7 +236,7 @@ export class MainPage extends React.Component<
 						<>
 							<StepColumn>
 								<SourceSelector
-									flashing={this.state.isFlashing}
+									flashing={this.state.isFlashing || this.state.autoFlashActive}
 									hideAnalyticsAlert={this.hideAnalyticsAlert}
 								/>
 							</StepColumn>
@@ -229,7 +247,7 @@ export class MainPage extends React.Component<
 								<TargetSelector
 									disabled={shouldDriveStepBeDisabled}
 									hasDrive={this.state.hasDrive}
-									flashing={this.state.isFlashing}
+									flashing={this.state.isFlashing || this.state.autoFlashActive}
 									hideAnalyticsAlert={this.hideAnalyticsAlert}
 								/>
 							</StepColumn>
@@ -270,21 +288,23 @@ export class MainPage extends React.Component<
 							/>
 						</Flex>
 					)}
-					{this.state.isFlashing && this.state.featuredProjectURL && (
-						<SafeWebview
-							src={this.state.featuredProjectURL}
-							onWebviewShow={(isWebviewShowing: boolean) => {
-								this.setState({ isWebviewShowing });
-							}}
-							style={{
-								position: 'absolute',
-								right: 0,
-								bottom: 0,
-								width: '63.8vw',
-								height: '100vh',
-							}}
-						/>
-					)}
+					{this.state.isFlashing &&
+						!this.state.autoFlashActive &&
+						this.state.featuredProjectURL && (
+							<SafeWebview
+								src={this.state.featuredProjectURL}
+								onWebviewShow={(isWebviewShowing: boolean) => {
+									this.setState({ isWebviewShowing });
+								}}
+								style={{
+									position: 'absolute',
+									right: 0,
+									bottom: 0,
+									width: '63.8vw',
+									height: '100vh',
+								}}
+							/>
+						)}
 
 					<FlashStep
 						width={this.state.isWebviewShowing ? '220px' : STEP_WIDTH}
@@ -412,9 +432,14 @@ export class MainPage extends React.Component<
 						}}
 					/>
 				)}
-				{this.state.current === 'main'
-					? this.renderMain()
-					: this.renderSuccess()}
+				{this.state.current === 'main' ? (
+					<>
+						<AutoFlash />
+						{this.renderMain()}
+					</>
+				) : (
+					this.renderSuccess()
+				)}
 			</ThemedProvider>
 		);
 	}

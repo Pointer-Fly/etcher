@@ -32,6 +32,7 @@ import * as flashState from './models/flash-state';
 import * as settings from './models/settings';
 import { Actions, observe, store } from './models/store';
 import * as analytics from './modules/analytics';
+import * as autoFlash from './modules/auto-flash';
 import { spawnChildAndConnect } from './modules/api';
 import * as exceptionReporter from './modules/exception-reporter';
 import * as osDialog from './os/dialog';
@@ -119,6 +120,7 @@ observe(() => {
 });
 
 function setDrives(drives: Dictionary<DrivelistDrive>) {
+	autoFlash.updateDrives(values(drives));
 	// prevent setting drives while flashing otherwise we might lose some while we unmount them
 	if (!flashState.isFlashing()) {
 		availableDrives.setDrives(values(drives));
@@ -150,6 +152,9 @@ spawnChildAndConnect({
 
 		registerHandler('drives', (data: any) => {
 			setDrives(JSON.parse(data));
+		});
+		registerHandler('scanner-status', (data: { ready: boolean }) => {
+			autoFlash.setScannerReady(data.ready);
 		});
 	})
 	.catch((error: any) => {

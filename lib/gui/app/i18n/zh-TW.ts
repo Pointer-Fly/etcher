@@ -1,5 +1,23 @@
 const translation = {
 	translation: {
+		autoFlash: {
+			title: '自動燒錄模式',
+			enable: '開啟自動燒錄',
+			disable: '關閉自動燒錄',
+			stopped: '自動燒錄已關閉。',
+			stopping: '自動模式已關閉，目前燒錄將繼續完成…',
+			hint: '選擇映像檔後，可開啟 USB 隨身碟自動燒錄。',
+			notice: '新插入的 USB 磁碟將被清空。已連接及有相容性警告的磁碟會被略過。',
+			confirm:
+				'開啟後，新插入的每個合格 USB 磁碟都會被清空並寫入目前映像檔。已連接的磁碟不會燒錄。請拔下已完成的隨身碟，再插入下一個。更換映像檔需先關閉自動模式。關閉自動模式會完成目前燒錄；按取消可中止目前燒錄。',
+			waiting: '正在準備（2 秒），接著等待插入新的 USB 隨身碟…',
+			writing: '正在燒錄 {{drive}}…',
+			completed: '{{drive}} 燒錄完成。',
+			failed: '{{drive}} 燒錄失敗。重新插入可重試，或插入下一個隨身碟。',
+			cancelled: '燒錄已取消，自動模式已關閉。',
+			error: '燒錄失敗：{{error}}。等待下一個隨身碟。',
+			scannerStopped: '裝置掃描已停止，自動模式已關閉。',
+		},
 		continue: '繼續',
 		ok: '好',
 		cancel: '取消',

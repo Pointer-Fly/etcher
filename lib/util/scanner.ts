@@ -4,9 +4,10 @@ import type { DrivelistDrive } from '../shared/drive-constraints';
 import outdent from 'outdent';
 import type { Dictionary } from 'lodash';
 import { values, keyBy, padStart } from 'lodash';
-import { emitDrives } from './api';
+import { emitDrives, emitScannerStatus } from './api';
 
 let availableDrives: DrivelistDrive[] = [];
+let scanning = false;
 
 export function hasAvailableDrives() {
 	return availableDrives.length > 0;
@@ -18,6 +19,10 @@ driveScanner.on('error', (error) => {
 	// and over again to the user, while also heavily
 	// spamming our error reporting service.
 	driveScanner.stop();
+	scanning = false;
+	clearInterval(snapshotTimer);
+	snapshotTimer = undefined;
+	emitScannerStatus(false);
 
 	console.log('scanner error', error);
 });
@@ -171,13 +176,27 @@ const COMPUTE_MODULE_DESCRIPTIONS: Dictionary<string> = {
 	[USB_PRODUCT_ID_BCM2710_BOOT]: 'Compute Module 3',
 };
 
+let snapshotTimer: ReturnType<typeof setInterval> | undefined;
+
 const startScanning = () => {
+	scanning = true;
 	driveScanner.on('attach', (drive) => addDrive(drive));
 	driveScanner.on('detach', (drive) => removeDrive(drive));
-	driveScanner.start();
+	void driveScanner.start().then(() => {
+		if (scanning) {
+			emitScannerStatus(true);
+		}
+	});
+	// Full snapshots distinguish real removals from UI resets after flashing.
+	if (snapshotTimer === undefined) {
+		snapshotTimer = setInterval(() => emitDrives(getDrives()), 1000);
+	}
 };
 
 const stopScanning = () => {
+	scanning = false;
+	clearInterval(snapshotTimer);
+	snapshotTimer = undefined;
 	driveScanner.stop();
 };
 

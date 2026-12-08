@@ -1,5 +1,24 @@
 const translation = {
 	translation: {
+		autoFlash: {
+			title: '自动烧录模式',
+			enable: '开启自动烧录',
+			disable: '关闭自动烧录',
+			stopped: '自动烧录已关闭。',
+			stopping: '自动模式已关闭，当前烧录将继续完成…',
+			hint: '选择镜像后，可开启 U 盘自动烧录。',
+			notice:
+				'新插入的 U 盘将被清空。已连接的磁盘和存在兼容性警告的磁盘会被跳过。',
+			confirm:
+				'开启后，新插入的每个合格 USB 磁盘都会被清空并写入当前镜像。已连接的磁盘不会烧录。请拔下已完成的 U 盘，再插入下一块。更换镜像需先关闭自动模式。关闭自动模式会完成当前烧录；点击取消可中止当前烧录。',
+			waiting: '正在准备（2 秒），随后等待插入新的 U 盘…',
+			writing: '正在烧录 {{drive}}…',
+			completed: '{{drive}} 烧录完成。',
+			failed: '{{drive}} 烧录失败。重新插入可重试，或插入下一块 U 盘。',
+			cancelled: '烧录已取消，自动模式已关闭。',
+			error: '烧录失败：{{error}}。等待下一块 U 盘。',
+			scannerStopped: '设备扫描已停止，自动模式已关闭。',
+		},
 		ok: '好',
 		cancel: '取消',
 		continue: '继续',

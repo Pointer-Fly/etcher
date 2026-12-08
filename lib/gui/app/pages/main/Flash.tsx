@@ -28,6 +28,7 @@ import * as flashState from '../../models/flash-state';
 import * as selection from '../../models/selection-state';
 import * as analytics from '../../modules/analytics';
 import * as imageWriter from '../../modules/image-writer';
+import * as autoFlash from '../../modules/auto-flash';
 import * as notification from '../../os/notification';
 import { SmallModal } from '../../styled-components';
 import { colors } from '../../theme';
@@ -268,7 +269,10 @@ export class FlashStep extends React.PureComponent<
 						percentage={this.props.percentage}
 						position={this.props.position}
 						disabled={this.props.shouldFlashStepBeDisabled}
-						cancel={imageWriter.cancel}
+						cancel={(type) => {
+							autoFlash.disable();
+							void imageWriter.cancel(type);
+						}}
 						callback={() => this.tryFlash()}
 					/>
 

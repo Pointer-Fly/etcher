@@ -17,6 +17,7 @@
     "prettify": "prettier --write lib/**/*.css && balena-lint --fix --typescript typings lib tests forge.config.ts forge.sidecar.ts webpack.config.ts",
     "lint": "npm run prettify && catch-uncommitted",
     "test": "echo 'Only use custom tests; if you want to test locally, use `npm run wdio`' && exit 0",
+    "test:auto-flash": "node -r ts-node/register/transpile-only --test tests/unit/auto-flash.test.ts",
     "package": "electron-forge package",
     "start": "electron-forge start",
     "make": "electron-forge make",

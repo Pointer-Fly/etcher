@@ -73,6 +73,7 @@ let emitLog: (message: string) => void | undefined;
 let emitState: (state: MultiDestinationProgress) => void | undefined;
 let emitFail: (data: any) => void | undefined;
 let emitDrives: (drives: Dictionary<DrivelistDrive>) => void | undefined;
+export let emitScannerStatus: (ready: boolean) => void;
 let emitSourceMetadata: (
 	sourceMetadata: SourceMetadata | Record<string, never>,
 ) => void | undefined; // Record<string, never> means an empty object
@@ -305,6 +306,7 @@ setup().then(({ emit, log }: EmitLog) => {
 	emitDrives = (drives) => {
 		emit('drives', JSON.stringify(values(drives)));
 	};
+	emitScannerStatus = (ready) => emit('scanner-status', { ready });
 
 	emitSourceMetadata = (sourceMetadata) => {
 		emit('sourceMetadata', JSON.stringify(sourceMetadata));
