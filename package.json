@@ -3,7 +3,7 @@
   "private": true,
   "displayName": "Etcher",
   "productName": "Etcher",
-  "version": "2.1.17",
+  "version": "2.1.18",
   "packageType": "local",
   "main": ".webpack/main",
   "description": "Flash OS images to SD cards and USB drives, safely and easily.",

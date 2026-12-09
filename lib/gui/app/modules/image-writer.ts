@@ -31,6 +31,7 @@ export interface FlashOptions {
 	onDeviceFail?: (device: DrivelistDrive) => void;
 	serverPort?: string;
 	signal?: AbortSignal;
+	canStart?: () => boolean;
 }
 export interface FlashResults {
 	skip?: boolean;
@@ -159,7 +160,7 @@ async function performWrite(
 			verify: options.verify !== false,
 		};
 		console.log('params', parameters);
-		if (options.signal?.aborted) {
+		if (options.signal?.aborted || options.canStart?.() === false) {
 			abort();
 		} else {
 			emit('write', parameters);
@@ -192,6 +193,10 @@ async function reservePort(): Promise<number> {
 	return port;
 }
 
+// DiskPart serializes disk preparation on Windows. Its SDK mutex is local
+// to one process, while automatic targets run in separate processes.
+let previousPreparation = Promise.resolve();
+
 export async function flashDevice(
 	image: SourceMetadata,
 	drive: DrivelistDrive,
@@ -201,14 +206,38 @@ export async function flashDevice(
 	if (options.signal?.aborted) {
 		return { cancelled: true } as FlashResults;
 	}
-	const port = await reservePort();
-	try {
-		return await performWrite(image, [drive], onProgress, {
-			...options,
-			serverPort: String(port),
+	let prepared = () => {};
+	if (process.platform === 'win32') {
+		const previous = previousPreparation;
+		previousPreparation = new Promise<void>((resolve) => {
+			prepared = resolve;
 		});
+		await previous;
+	}
+	let port: number | undefined;
+	try {
+		if (options.signal?.aborted || options.canStart?.() === false) {
+			return { cancelled: true };
+		}
+		port = await reservePort();
+		return await performWrite(
+			image,
+			[drive],
+			(progress) => {
+				// The SDK has opened the destination by the first write progress
+				// event. Let the next helper prepare while this one keeps writing.
+				if (progress.type === 'flashing' || progress.type === 'verifying') {
+					prepared();
+				}
+				onProgress(progress);
+			},
+			{ ...options, serverPort: String(port) },
+		);
 	} finally {
-		reservedPorts.delete(port);
+		prepared();
+		if (port !== undefined) {
+			reservedPorts.delete(port);
+		}
 	}
 }
 

@@ -23,7 +23,7 @@ import type { MultiDestinationProgress } from 'etcher-sdk/build/multi-write';
 import { toJSON } from '../shared/errors';
 import { GENERAL_ERROR, SUCCESS } from '../shared/exit-codes';
 import type { WriteOptions } from './types/types';
-import { write, cleanup } from './child-writer';
+import { write } from './child-writer';
 import { startScanning } from './scanner';
 import { getSourceMetadata } from './source-metadata';
 import type { DrivelistDrive } from '../shared/drive-constraints';
@@ -80,7 +80,7 @@ let emitSourceMetadata: (
 
 // Terminate the child process
 async function terminate(exitCode?: number) {
-	await cleanup(Date.now());
+	// The SDK releases each writer's own decompressed image in its finally block.
 	process.nextTick(() => {
 		process.exit(exitCode || SUCCESS);
 	});
@@ -169,9 +169,6 @@ function setup(): Promise<EmitLog> {
 			 */
 			const onWrite = async (options: WriteOptions) => {
 				log('write requested');
-
-				// Remove leftover tmp files older than 1 hour
-				cleanup(Date.now() - 60 * 60 * 1000);
 
 				let exitCode = SUCCESS;
 

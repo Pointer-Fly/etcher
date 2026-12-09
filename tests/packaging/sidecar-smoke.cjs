@@ -28,6 +28,23 @@ async function smokeTest() {
 	) {
 		throw new Error('Automatic flashing UI is missing from packaged renderer');
 	}
+	// Keep both helpers alive until both have delivered their own snapshots.
+	let sessionsReady = 0;
+	let release;
+	const bothReady = new Promise((resolve) => {
+		release = resolve;
+	});
+	const arrived = () => {
+		if (++sessionsReady === 2) release();
+		return bothReady;
+	};
+	await Promise.all([scan(packagePath, arrived), scan(packagePath, arrived)]);
+	console.log(
+		'PASS: packaged multi-device UI and two simultaneous native scanner sessions.',
+	);
+}
+
+async function scan(packagePath, arrived) {
 	const server = net.createServer();
 	await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
 	const port = server.address().port;
@@ -76,6 +93,7 @@ async function smokeTest() {
 		await new Promise((resolve, reject) => {
 			let ready = false;
 			let snapshots = 0;
+			let reported = false;
 			deadline = setTimeout(
 				() =>
 					reject(
@@ -120,7 +138,10 @@ async function smokeTest() {
 							);
 					}
 					if (event.type === 'drives') snapshots++;
-					if (ready && snapshots >= 2) resolve();
+					if (ready && snapshots >= 2 && !reported) {
+						reported = true;
+						arrived().then(resolve);
+					}
 				});
 			};
 			connect();

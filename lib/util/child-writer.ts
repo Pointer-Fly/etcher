@@ -21,14 +21,9 @@ import type {
 	OnFailFunction,
 	MultiDestinationProgress,
 } from 'etcher-sdk/build/multi-write';
-import {
-	decompressThenFlash,
-	DECOMPRESSED_IMAGE_PREFIX,
-} from 'etcher-sdk/build/multi-write';
+import { decompressThenFlash } from 'etcher-sdk/build/multi-write';
 
 import { totalmem } from 'os';
-
-import { cleanupTmpFiles } from 'etcher-sdk/build/tmp';
 
 import type { SourceDestination } from 'etcher-sdk/build/source-destination';
 import { File, Http, BlockDevice } from 'etcher-sdk/build/source-destination';
@@ -129,11 +124,6 @@ async function write(options: WriteOptions) {
 	} catch (error: any) {
 		return { errors: [error] };
 	}
-}
-
-/** @summary clean up tmp files */
-export async function cleanup(until: number) {
-	await cleanupTmpFiles(until, DECOMPRESSED_IMAGE_PREFIX);
 }
 
 /**

@@ -161,6 +161,13 @@ test('writer forwards per-flash verification preferences to the native helper', 
 				{ verify: false, signal: abortSecond.signal },
 			),
 		];
+		while (!sessions.length) {
+			await new Promise<void>((resolve) => setImmediate(resolve));
+		}
+		if (process.platform === 'win32') {
+			assert.equal(sessions.length, 1);
+		}
+		sessions[0].state({ type: 'flashing', percentage: 1 });
 		while (sessions.length < 2) {
 			await new Promise<void>((resolve) => setImmediate(resolve));
 		}
@@ -168,7 +175,7 @@ test('writer forwards per-flash verification preferences to the native helper', 
 		assert.notEqual(ports[0], ports[1]);
 		sessions[0].state({ percentage: 72 });
 		sessions[1].state({ percentage: 11 });
-		assert.deepEqual(updates, [[72], [11]]);
+		assert.deepEqual(updates, [[1, 72], [11]]);
 		abortFirst.abort();
 		assert.equal((await independent[0]).cancelled, true);
 		assert.equal(abortSecond.signal.aborted, false);

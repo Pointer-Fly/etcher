@@ -3,7 +3,7 @@ name: Build Auto Flash for Windows
 on:
   workflow_dispatch:
   push:
-    branches: [auto-flash]
+    branches: [auto-flash, codex/multi-usb-flash]
 
 permissions:
   contents: read

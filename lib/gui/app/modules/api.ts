@@ -19,7 +19,6 @@ import * as packageJSON from '../../../../package.json';
 import * as permissions from '../../../shared/permissions';
 import * as errors from '../../../shared/errors';
 
-const THREADS_PER_CPU = 16;
 const connectionRetryDelay = 1000;
 const connectionRetryAttempts = 10;
 
@@ -50,15 +49,16 @@ async function spawnChild(
 ) {
 	const argv = await writerArgv();
 	const env: any = {
+		...(process.platform === 'win32' ? {} : process.env),
 		ETCHER_SERVER_ADDRESS: etcherServerAddress,
 		ETCHER_SERVER_ID: etcherServerId,
 		ETCHER_SERVER_PORT: etcherServerPort,
-		UV_THREADPOOL_SIZE: (os.cpus().length * THREADS_PER_CPU).toString(),
+		// Each concurrent writer has its own libuv pool.
+		UV_THREADPOOL_SIZE: String(Math.min(16, Math.max(4, os.cpus().length))),
 		// This environment variable prevents the AppImages
 		// desktop integration script from presenting the
 		// "installation" dialog
 		SKIP: '1',
-		...(process.platform === 'win32' ? {} : process.env),
 	};
 
 	if (withPrivileges) {

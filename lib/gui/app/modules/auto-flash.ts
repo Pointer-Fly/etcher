@@ -1,6 +1,9 @@
 import * as i18next from 'i18next';
 import type * as sdk from 'etcher-sdk';
-import { AutoFlashController } from '../../../shared/auto-flash';
+import {
+	AutoFlashController,
+	isAutoFlashTarget,
+} from '../../../shared/auto-flash';
 import type { DrivelistDrive } from '../../../shared/drive-constraints';
 import type { SourceMetadata } from '../../../shared/typings/source-selector';
 import * as flashState from '../models/flash-state';
@@ -17,6 +20,7 @@ interface Task {
 }
 const tasks = new Map<string, Task>();
 let ready = false;
+let presentDrives: DrivelistDrive[] = [];
 let lastSnapshot = Date.now();
 let successCount = 0;
 let skipVerification = false;
@@ -60,7 +64,21 @@ export const controller = new AutoFlashController(
 					flashState.setProgressState(progress);
 					publish();
 				},
-				{ verify, signal: task.abort.signal },
+				{
+					verify,
+					signal: task.abort.signal,
+					canStart: () =>
+						ready &&
+						presentDrives.some(
+							(candidate) =>
+								candidate.device === drive.device &&
+								candidate.raw === drive.raw &&
+								candidate.devicePath === drive.devicePath &&
+								candidate.size === drive.size &&
+								candidate.description === drive.description &&
+								isAutoFlashTarget(candidate, image),
+						),
+				},
 			);
 			task.phase = result.cancelled
 				? 'cancelled'
@@ -112,6 +130,7 @@ export const controller = new AutoFlashController(
 
 export function updateDrives(drives: DrivelistDrive[]) {
 	lastSnapshot = Date.now();
+	presentDrives = drives;
 	controller.updateDrives(drives);
 	for (const [device, task] of tasks) {
 		if (
