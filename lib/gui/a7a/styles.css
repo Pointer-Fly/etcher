@@ -454,6 +454,126 @@ input:focus-visible {
 	color: var(--warning);
 }
 
+.diagnosis-card {
+	padding: 15px 16px;
+	border: 1px solid var(--border);
+	border-radius: 14px;
+	background: var(--surface);
+	box-shadow: var(--shadow-card);
+	display: flex;
+	align-items: flex-start;
+	gap: 12px;
+}
+
+.diagnosis-card.fallback {
+	border-color: rgba(180, 120, 0, 0.36);
+	box-shadow: inset 3px 0 0 var(--warning), var(--shadow-card);
+}
+
+.diagnosis-card.failed {
+	border-color: rgba(180, 35, 24, 0.34);
+	box-shadow: inset 3px 0 0 var(--danger), var(--shadow-card);
+}
+
+.diagnosis-icon {
+	width: 38px;
+	height: 38px;
+	flex: 0 0 38px;
+	border-radius: 11px;
+	background: var(--warning-soft);
+	color: var(--warning);
+	display: grid;
+	place-items: center;
+}
+
+.diagnosis-card.failed .diagnosis-icon {
+	background: var(--danger-soft);
+	color: var(--danger);
+}
+
+.diagnosis-body {
+	flex: 1;
+	min-width: 0;
+}
+
+.diagnosis-heading {
+	display: flex;
+	align-items: flex-start;
+	justify-content: space-between;
+	gap: 12px;
+}
+
+.diagnosis-heading h3 {
+	margin: 2px 0 0;
+	font-size: 15px;
+	font-weight: 660;
+	letter-spacing: -0.015em;
+}
+
+.diagnosis-body > p {
+	margin: 8px 0 0;
+	color: var(--text-secondary);
+	font-size: 12px;
+	line-height: 1.55;
+}
+
+.diagnosis-checks {
+	margin: 9px 0 0;
+	padding-left: 18px;
+	color: var(--text);
+	font-size: 12px;
+	line-height: 1.55;
+}
+
+.diagnosis-checks li + li {
+	margin-top: 2px;
+}
+
+.diagnosis-checks li::marker {
+	color: var(--warning);
+}
+
+.diagnosis-card.failed .diagnosis-checks li::marker {
+	color: var(--danger);
+}
+
+.diagnosis-attempts {
+	margin-top: 11px;
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+}
+
+.attempt-chip {
+	padding: 4px 8px;
+	border: 1px solid var(--border);
+	border-radius: 999px;
+	background: var(--surface-subtle);
+	color: var(--text-secondary);
+	font-family: var(--mono);
+	font-size: 10px;
+	line-height: 1.25;
+	white-space: nowrap;
+}
+
+.attempt-chip.pass {
+	border-color: transparent;
+	background: var(--success-soft);
+	color: var(--success);
+}
+
+.attempt-chip.reset {
+	border-color: transparent;
+	background: var(--warning-soft);
+	color: var(--warning);
+}
+
+.attempt-chip.fail {
+	border-color: transparent;
+	background: var(--surface-hover);
+	color: var(--text-secondary);
+}
+
 .btn {
 	min-height: 34px;
 	padding: 0 14px;
@@ -1689,6 +1809,16 @@ input:focus-visible {
 	flex-direction: column;
 	align-items: center;
 	text-align: center;
+}
+
+.disconnected-card.has-diagnosis {
+	width: min(680px, 100%);
+}
+
+.disconnected-card .diagnosis-card {
+	width: 100%;
+	margin-top: 8px;
+	text-align: left;
 }
 
 .center-card {

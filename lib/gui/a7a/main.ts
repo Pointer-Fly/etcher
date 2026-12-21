@@ -366,6 +366,10 @@ function startPresenceMonitor(): void {
 		}
 		if (!state.busy && !state.connected) {
 			await service.refresh();
+			const refreshed = service.getState();
+			if (refreshed.connected && !refreshed.busy) {
+				await service.rescanEmmc();
+			}
 		}
 	}, 1200);
 }

@@ -6,6 +6,7 @@ import type {
 	EmmcSnapshot,
 	FormatMode,
 } from './service';
+import type { BusDiagnosis as BusDiagnosisInfo } from './bus-diagnosis';
 
 const { useEffect, useMemo, useRef, useState } = React;
 
@@ -82,7 +83,10 @@ export function App() {
 			.catch(() => undefined);
 		window.a7a
 			.refresh()
-			.then((snapshot) => {
+			.then(async (snapshot) => {
+				if (snapshot.connected) {
+					snapshot = await window.a7a.rescanEmmc();
+				}
 				if (active) {
 					setState(snapshot);
 				}
@@ -274,7 +278,7 @@ export function App() {
 					/>
 				</aside>
 
-				{initializing ? (
+				{initializing && !state?.busy ? (
 					<ConnectingView label="正在连接 A7A…" />
 				) : connected && state && emmc ? (
 					<div className="workspace">
@@ -412,6 +416,7 @@ function DeviceSummary({
 	onRescan: () => void;
 }) {
 	const ext = emmc.extCsd;
+	const fallback = state.busDiagnosis?.status === 'fallback' ? state.busDiagnosis : null;
 	const model = emmc.area.model || emmc.cid.productName || 'eMMC';
 	return (
 		<section className="device-summary" aria-label="当前设备">
@@ -430,7 +435,13 @@ function DeviceSummary({
 				<SummaryMetric label="容量" value={formatBytes(emmc.area.bytes)} />
 				<SummaryMetric
 					label="接口"
-					value={ext ? `${ext.interfaceMode} · ${ext.busWidthBits} bit` : '—'}
+					value={
+						fallback
+							? `${formatClockHz(fallback.activeHz ?? 0)} · ${fallback.activeWidth} bit`
+							: ext
+								? `${ext.interfaceMode} · ${ext.busWidthBits} bit`
+								: '—'
+					}
 				/>
 				<SummaryMetric
 					label="寿命"
@@ -468,8 +479,55 @@ function ErrorBanner({ message }: { message: string }) {
 	);
 }
 
+function BusDiagnosisCard({ diagnosis }: { diagnosis: BusDiagnosisInfo }) {
+	const failed = diagnosis.status === 'failed';
+	return (
+		<section
+			className={`diagnosis-card ${failed ? 'failed' : 'fallback'}`}
+			role={failed ? 'alert' : 'status'}
+		>
+			<div className="diagnosis-icon" aria-hidden="true">
+				<Icon name="alert" size={21} />
+			</div>
+			<div className="diagnosis-body">
+				<div className="diagnosis-heading">
+					<div>
+						<span className="eyebrow">总线诊断</span>
+						<h3>{diagnosis.headline}</h3>
+					</div>
+					<span className={`status-tag ${failed ? 'critical' : 'warning'}`}>
+						<span className="status-dot" />
+						{failed ? '无法识别' : `${diagnosis.activeWidth}-bit 降级`}
+					</span>
+				</div>
+				<p>{diagnosis.summary}</p>
+				{diagnosis.checks.length > 0 ? (
+					<ul className="diagnosis-checks">
+						{diagnosis.checks.map((check) => (
+							<li key={check}>{check}</li>
+						))}
+					</ul>
+				) : null}
+				<div className="diagnosis-attempts">
+					{diagnosis.attempts.map((attempt, index) => (
+						<span
+							key={`${attempt.width}-${attempt.hz}-${index}`}
+							className={`attempt-chip ${attempt.discovered ? 'pass' : attempt.usbReset ? 'reset' : 'fail'}`}
+							title={attempt.error ?? ''}
+						>
+							{attempt.width}-bit · {formatClockHz(attempt.hz)} ·{' '}
+							{attempt.discovered ? '成功' : attempt.usbReset ? 'USB 重置' : '失败'}
+						</span>
+					))}
+				</div>
+			</div>
+		</section>
+	);
+}
+
 function OverviewPage({ state, emmc }: { state: A7aState; emmc: EmmcSnapshot }) {
 	const ext = emmc.extCsd;
+	const fallback = state.busDiagnosis?.status === 'fallback' ? state.busDiagnosis : null;
 	const fields = ext?.fields ?? [];
 	const fieldValue = (key: string): string =>
 		fields.find((item) => item.key === key)?.display ?? '—';
@@ -477,7 +535,11 @@ function OverviewPage({ state, emmc }: { state: A7aState; emmc: EmmcSnapshot }) 
 	const healthLabel =
 		ext?.preEol === 1 ? '正常' : ext?.preEol === 2 ? '预警' : ext?.preEol === 3 ? '紧急' : '未报告';
 	return (
-		<div className="overview-grid">
+		<div className="section-stack">
+			{state.busDiagnosis && state.busDiagnosis.status !== 'healthy' ? (
+				<BusDiagnosisCard diagnosis={state.busDiagnosis} />
+			) : null}
+			<div className="overview-grid">
 			<section className="card identity-card">
 				<div className="identity-card-head">
 					<div>
@@ -540,8 +602,14 @@ function OverviewPage({ state, emmc }: { state: A7aState; emmc: EmmcSnapshot }) 
 			<section className="card">
 				<h3>总线与分区配置</h3>
 				<dl className="stack-list">
-					<DataItem label="接口模式" value={ext?.interfaceMode ?? '—'} />
-					<DataItem label="总线位宽" value={ext ? `${ext.busWidthBits} bit` : '—'} />
+					<DataItem
+						label="接口模式"
+						value={fallback ? `降级 · ${formatClockHz(fallback.activeHz ?? 0)}` : ext?.interfaceMode ?? '—'}
+					/>
+					<DataItem
+						label="总线位宽"
+						value={fallback ? `${fallback.activeWidth} bit` : ext ? `${ext.busWidthBits} bit` : '—'}
+					/>
 					<DataItem label="Boot 访问" value={fieldValue('PARTITION_CONFIG')} />
 					<DataItem label="分区设置" value={fieldValue('PARTITION_SETTING_COMPLETED')} />
 					<DataItem label="USER 写保护" value={emmc.area.readOnly || ext?.writeProtected ? '已启用' : '未启用'} />
@@ -574,6 +642,7 @@ function OverviewPage({ state, emmc }: { state: A7aState; emmc: EmmcSnapshot }) 
 					))}
 				</div>
 			</section>
+			</div>
 		</div>
 	);
 }
@@ -1523,9 +1592,10 @@ function DisconnectedView({
 	onRescan: () => void;
 }) {
 	const hostConnected = Boolean(state?.connected);
+	const diagnosis = state?.busDiagnosis;
 	return (
 		<div className="center-view">
-			<div className="disconnected-card">
+			<div className={`disconnected-card ${diagnosis?.status === 'failed' ? 'has-diagnosis' : ''}`}>
 				<div className="empty-icon large" aria-hidden="true">
 					<Icon name={hostConnected ? 'chip' : 'plug'} size={32} />
 				</div>
@@ -1540,6 +1610,9 @@ function DisconnectedView({
 						<Icon name="alert" size={15} />
 						<span>{state.error}</span>
 					</div>
+				) : null}
+				{hostConnected && diagnosis?.status === 'failed' ? (
+					<BusDiagnosisCard diagnosis={diagnosis} />
 				) : null}
 				{driverMessage ? (
 					<div className="driver-message" role="status">
@@ -1800,6 +1873,10 @@ function formatDurationMs(milliseconds: number): string {
 	}
 	const minutes = Math.floor(seconds / 60);
 	return `${minutes} 分 ${Math.round(seconds % 60)} 秒`;
+}
+
+function formatClockHz(hz: number): string {
+	return hz >= 1_000_000 ? `${hz / 1_000_000} MHz` : `${hz / 1000} kHz`;
 }
 
 function lifeDisplay(value: number): string {

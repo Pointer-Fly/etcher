@@ -229,10 +229,18 @@ export class SkufsDevice {
 		this.inEp = undefined;
 		if (intf) {
 			await new Promise<void>((resolve) => {
+				let settled = false;
+				const finish = () => {
+					if (!settled) {
+						settled = true;
+						resolve();
+					}
+				};
 				try {
-					intf.release(true, () => resolve());
+					intf.release(true, finish);
+					setTimeout(finish, 800);
 				} catch {
-					resolve();
+					finish();
 				}
 			});
 		}

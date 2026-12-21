@@ -2,6 +2,8 @@ import { createHash } from 'crypto';
 import { createReadStream, promises as fs } from 'fs';
 import { performance } from 'perf_hooks';
 import { buildFat32Metadata, planFat32 } from './fat32';
+import type { BusDiagnosis, BusDiagnosticAttempt } from './bus-diagnosis';
+import { createBusDiagnosis } from './bus-diagnosis';
 import type { CidInfo, ExtCsdInfo, GptPartition } from './protocol';
 import {
 	BYTES_PER_SECTOR,
@@ -12,7 +14,11 @@ import {
 	parseGpt,
 	parseMbr,
 } from './protocol';
-import { SkufsDevice, SkufsDeviceError } from './skufs-device';
+import {
+	SkufsDevice,
+	SkufsDeviceError,
+	hasSkufsDevicePresent,
+} from './skufs-device';
 
 interface RawEmmcArea {
 	Node?: string;
@@ -125,6 +131,7 @@ export interface A7aState {
 	lastFormat: FormatResult | null;
 	speedTest: SpeedTestResult | null;
 	burnResult: BurnResult | null;
+	busDiagnosis: BusDiagnosis | null;
 }
 
 const EMPTY_STATE: A7aState = {
@@ -142,6 +149,7 @@ const EMPTY_STATE: A7aState = {
 	lastFormat: null,
 	speedTest: null,
 	burnResult: null,
+	busDiagnosis: null,
 };
 
 const TEST_PATTERN_TEMPLATE = (() => {
@@ -174,24 +182,7 @@ export class A7aService {
 	public async rescanEmmc(): Promise<A7aState> {
 		await this.runPublic('重新枚举 eMMC', async () => {
 			await this.ensureConnected();
-			const width = this.state.emmc?.extCsd?.busWidthBits || 8;
-			const hz = width === 1 ? 12_000_000 : 200_000_000;
-			this.log(`重新绑定 eMMC 控制器（${width}-bit / ${hz / 1_000_000} MHz）`);
-			try {
-				await this.reader.execute('emmc.configure', {
-					isp: hz === 200_000_000,
-					hz,
-					clockOnly: false,
-					busWidth: width,
-				});
-			} catch (error) {
-				if (!isProtocolFailure(error)) {
-					throw error;
-				}
-				this.log(`eMMC 重新枚举：${errorMessage(error)}`, 'warning');
-			}
-			this.lastIdentity = '';
-			await this.refreshCore();
+			await this.rebindWithDiagnostics();
 		});
 		return this.getState();
 	}
@@ -571,9 +562,213 @@ export class A7aService {
 	}
 
 	private async ensureConnected(): Promise<void> {
-		await this.reader.connect();
-		this.state.connected = true;
-		this.state.backend = 'SKUFS 006';
+		const deadline = Date.now() + 4000;
+		let lastError: unknown;
+		while (Date.now() < deadline) {
+			try {
+				await this.reader.connect();
+				this.state.connected = true;
+				this.state.backend = 'SKUFS 006';
+				return;
+			} catch (error) {
+				lastError = error;
+				if (
+					error instanceof SkufsDeviceError &&
+					error.code === 'DEVICE_NOT_FOUND' &&
+					Date.now() >= deadline
+				) {
+					throw error;
+				}
+				await sleep(250);
+			}
+		}
+		throw lastError instanceof Error
+			? lastError
+			: new Error('A7A USB3 设备未恢复');
+	}
+
+	private async rebindWithDiagnostics(): Promise<void> {
+		const currentWidth = this.state.emmc?.extCsd?.busWidthBits;
+		const primaryWidth = currentWidth === 4 ? 4 : 8;
+		const candidates: Array<{ width: 1 | 4 | 8; hz: number; isp: boolean }> =
+			primaryWidth === 4
+				? [
+						{ width: 4, hz: 50_000_000, isp: true },
+						{ width: 1, hz: 12_000_000, isp: false },
+						{ width: 1, hz: 4_000_000, isp: false },
+						{ width: 1, hz: 1_000_000, isp: false },
+						{ width: 1, hz: 400_000, isp: false },
+					]
+				: [
+						{ width: 8, hz: 200_000_000, isp: true },
+						{ width: 1, hz: 12_000_000, isp: false },
+						{ width: 1, hz: 4_000_000, isp: false },
+						{ width: 1, hz: 1_000_000, isp: false },
+						{ width: 1, hz: 400_000, isp: false },
+					];
+		const attempts: BusDiagnosticAttempt[] = [];
+		let active: BusDiagnosticAttempt | undefined;
+		this.state.busDiagnosis = null;
+		for (const candidate of candidates) {
+			const busLabel = `${candidate.width}-bit · ${candidate.hz / 1_000_000} MHz${candidate.isp ? ' · ISP' : ''}`;
+			this.state.progress = { label: `尝试 ${busLabel}`, completed: 0, total: 0 };
+			this.emitState();
+			this.log(`尝试 eMMC ${busLabel}`);
+			const attempt = await this.runConfigureAttempt(candidate);
+			attempts.push(attempt);
+			if (attempt.discovered) {
+				active = attempt;
+				this.log(`eMMC ${busLabel} 识别成功`, 'success');
+				break;
+			}
+			const detail = attempt.error ? `：${compactError(attempt.error)}` : '';
+			this.log(`eMMC ${busLabel} 失败${detail}`, 'warning');
+		}
+
+		const diagnosis = createBusDiagnosis(primaryWidth, attempts, active);
+		this.state.busDiagnosis = diagnosis;
+		this.lastIdentity = '';
+		if (!active) {
+			this.state.emmc = null;
+			this.state.connected = this.reader.isConnected;
+			this.state.backend = this.reader.isConnected ? 'SKUFS 006' : '';
+			this.state.progress = { label: '诊断完成', completed: 1, total: 1 };
+			this.emitState();
+			this.log(`总线诊断：${diagnosis.headline}。${diagnosis.summary}`, 'error');
+			return;
+		}
+
+		await this.refreshCore();
+		this.log(
+			`总线诊断：${diagnosis.headline}。${diagnosis.summary}`,
+			diagnosis.status === 'healthy' ? 'success' : 'warning',
+		);
+	}
+
+	private async runConfigureAttempt(candidate: {
+		width: 1 | 4 | 8;
+		hz: number;
+		isp: boolean;
+	}): Promise<BusDiagnosticAttempt> {
+		let configureOk = false;
+		let error = '';
+		let usbReset = false;
+		try {
+			await this.reader.execute('emmc.configure', {
+				isp: candidate.isp,
+				hz: candidate.hz,
+				clockOnly: false,
+				busWidth: candidate.width,
+			});
+			configureOk = true;
+		} catch (caught) {
+			error = errorMessage(caught);
+			usbReset = looksLikeUsbReset(caught, error);
+			if (!usbReset && !isProtocolFailure(caught)) {
+				await this.closeReaderQuietly();
+				this.state.connected = false;
+				this.state.backend = '';
+			}
+		}
+
+		if (usbReset || !this.reader.isConnected) {
+			try {
+				await this.reconnectAfterUsbCycle();
+			} catch (caught) {
+				return {
+					...candidate,
+					configureOk,
+					usbReset: true,
+					discovered: false,
+					error: joinErrors(error, errorMessage(caught)),
+				};
+			}
+		}
+
+		let areas: EmmcAreaInfo[] = [];
+		try {
+			areas = await this.discoverEmmcAreas();
+		} catch (caught) {
+			if (!usbReset) {
+				usbReset = true;
+				error = joinErrors(error, errorMessage(caught));
+				try {
+					await this.reconnectAfterUsbCycle();
+					areas = await this.discoverEmmcAreas();
+				} catch (reconnectError) {
+					return {
+						...candidate,
+						configureOk,
+						usbReset: true,
+						discovered: false,
+						error: joinErrors(error, errorMessage(reconnectError)),
+					};
+				}
+			} else {
+				return {
+					...candidate,
+					configureOk,
+					usbReset: true,
+					discovered: false,
+					error: joinErrors(error, errorMessage(caught)),
+				};
+			}
+		}
+
+		const discovered = areas.some((area) => area.label.toUpperCase() === 'USER');
+		return {
+			...candidate,
+			configureOk,
+			usbReset,
+			discovered,
+			error: discovered ? undefined : error || '未发现 eMMC USER 区',
+		};
+	}
+
+	private async discoverEmmcAreas(): Promise<EmmcAreaInfo[]> {
+		const discovered = await this.reader.execute<RawEmmcArea[] | { areas?: RawEmmcArea[] }>(
+			'emmc.discover',
+		);
+		const rawAreas = Array.isArray(discovered)
+			? discovered
+			: Array.isArray(discovered?.areas)
+				? discovered.areas
+				: [];
+		return rawAreas.map(mapArea).filter((item) => item.node && item.cid.length === 32);
+	}
+
+	private async reconnectAfterUsbCycle(): Promise<void> {
+		await this.closeReaderQuietly();
+		this.reader = new SkufsDevice();
+		this.state.connected = false;
+		this.state.backend = '';
+		this.state.progress = { label: '等待 A7A USB3 恢复', completed: 0, total: 0 };
+		this.emitState();
+		await sleep(250);
+		const deadline = Date.now() + 9000;
+		while (Date.now() < deadline) {
+			if (hasSkufsDevicePresent()) {
+				try {
+					await this.reader.connect();
+					this.state.connected = true;
+					this.state.backend = 'SKUFS 006';
+					return;
+				} catch {
+					// The composite gadget may still be re-enumerating.
+				}
+			}
+			await sleep(200);
+		}
+		throw new Error('eMMC 重新配置后 A7A USB3 未恢复，请断电重启开发板');
+	}
+
+	private async closeReaderQuietly(): Promise<void> {
+		const reader = this.reader;
+		try {
+			await reader.close();
+		} catch {
+			// The old handle is expected to be invalid after a gadget reset.
+		}
 	}
 
 	private async refreshCore(): Promise<void> {
@@ -717,8 +912,15 @@ export class A7aService {
 				'success',
 			);
 			if (parsedExtCsd) {
+				const fallback =
+					this.state.busDiagnosis?.status === 'fallback'
+						? this.state.busDiagnosis
+						: null;
+				const busMode = fallback
+					? `${fallback.activeWidth}-bit · ${(fallback.activeHz ?? 0) / 1_000_000} MHz（诊断降级）`
+					: `${parsedExtCsd.interfaceMode} ${parsedExtCsd.busWidthBits}-bit`;
 				this.log(
-					`${parsedExtCsd.mmcVersion} · ${parsedExtCsd.interfaceMode} ${parsedExtCsd.busWidthBits}-bit · ${Math.floor(parsedExtCsd.capacityBytes / BYTES_PER_SECTOR)} sectors`,
+					`${parsedExtCsd.mmcVersion} · ${busMode} · ${Math.floor(parsedExtCsd.capacityBytes / BYTES_PER_SECTOR)} sectors`,
 				);
 			}
 			if (partitions.length > 0) {
@@ -835,6 +1037,32 @@ function safeMultiply(a: number, b: number): number {
 
 function errorMessage(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
+}
+
+function joinErrors(first: string, second: string): string {
+	return first ? `${first}; ${second}` : second;
+}
+
+function compactError(message: string): string {
+	const lines = message
+		.split(/\r?\n/)
+		.map((line) => line.trim())
+		.filter(Boolean);
+	const line = lines[lines.length - 1] || message;
+	return line.length > 150 ? `${line.slice(0, 150)}…` : line;
+}
+
+function looksLikeUsbReset(error: unknown, message: string): boolean {
+	if (error instanceof SkufsDeviceError && error.code === 'USB_ERROR') {
+		return true;
+	}
+	return /魔数不匹配|request_id 不匹配|LIBUSB|USB 写入失败|USB 读取失败|操作已取消/.test(
+		message,
+	);
+}
+
+function sleep(milliseconds: number): Promise<void> {
+	return new Promise((resolve) => setTimeout(resolve, milliseconds));
 }
 
 function throughputMiB(elapsedMs: number, bytes: number): number {

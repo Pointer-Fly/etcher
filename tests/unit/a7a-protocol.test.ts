@@ -9,6 +9,7 @@ import {
 	parseMbr,
 } from '../../lib/gui/a7a/protocol';
 import { buildFat32Metadata, planFat32 } from '../../lib/gui/a7a/fat32';
+import { createBusDiagnosis } from '../../lib/gui/a7a/bus-diagnosis';
 
 test('CRC32 matches the standard check vector', () => {
 	const crc = new Crc32();
@@ -129,4 +130,58 @@ test('FAT32 metadata contains MBR, boot backup, FSInfo and mirrored FAT heads', 
 	assert.equal(fat1.readUInt32LE(8), 0x0fffffff);
 	assert.deepEqual(bySector.get(layout.partitionStartLba + 6), boot);
 	assert.deepEqual(fat2, fat1);
+});
+
+test('bus diagnosis identifies 8-bit solder fallback when 1-bit succeeds', () => {
+	const attempts = [
+		{
+			width: 8 as const,
+			hz: 200_000_000,
+			isp: true,
+			configureOk: false,
+			usbReset: false,
+			discovered: false,
+			error: 'eMMC 重新初始化后未识别到芯片',
+		},
+		{
+			width: 1 as const,
+			hz: 12_000_000,
+			isp: false,
+			configureOk: true,
+			usbReset: true,
+			discovered: true,
+		},
+	];
+	const diagnosis = createBusDiagnosis(8, attempts, attempts[1]);
+	assert.equal(diagnosis.status, 'fallback');
+	assert.match(diagnosis.headline, /8-bit 读取失败，1-bit 可以识别/);
+	assert.ok(diagnosis.summary.includes('虚焊'));
+	assert.ok(diagnosis.checks.some((item) => item.includes('DAT4–DAT7')));
+	assert.equal(diagnosis.usbResetObserved, true);
+});
+
+test('bus diagnosis reports power or short-circuit checks when all widths fail', () => {
+	const attempts = [
+		{
+			width: 8 as const,
+			hz: 200_000_000,
+			isp: true,
+			configureOk: false,
+			usbReset: false,
+			discovered: false,
+		},
+		{
+			width: 1 as const,
+			hz: 12_000_000,
+			isp: false,
+			configureOk: false,
+			usbReset: true,
+			discovered: false,
+		},
+	];
+	const diagnosis = createBusDiagnosis(8, attempts);
+	assert.equal(diagnosis.status, 'failed');
+	assert.ok(diagnosis.summary.includes('短路'));
+	assert.ok(diagnosis.checks.some((item) => item.includes('VCC/VCCQ')));
+	assert.ok(diagnosis.checks.some((item) => item.includes('CLK、CMD、DAT0')));
 });
