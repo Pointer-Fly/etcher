@@ -11,6 +11,7 @@ export interface A7aApi {
 	onState(listener: (state: A7aState) => void): () => void;
 	refresh(): Promise<A7aState>;
 	rescanEmmc(): Promise<A7aState>;
+	diagnoseEmmc(): Promise<A7aState>;
 	readImage(offsetSector: number, lengthMiB: number, filePath: string): Promise<A7aState>;
 	writeImage(offsetSector: number, filePath: string): Promise<A7aState>;
 	verifyImage(offsetSector: number, filePath: string): Promise<A7aState>;

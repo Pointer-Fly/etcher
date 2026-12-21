@@ -11,6 +11,7 @@ const api: A7aApi = {
 	},
 	refresh: () => ipcRenderer.invoke('a7a:refresh'),
 	rescanEmmc: () => ipcRenderer.invoke('a7a:rescan-emmc'),
+	diagnoseEmmc: () => ipcRenderer.invoke('a7a:diagnose-emmc'),
 	readImage: (offsetSector, lengthMiB, filePath) =>
 		ipcRenderer.invoke('a7a:read-image', offsetSector, lengthMiB, filePath),
 	writeImage: (offsetSector, filePath) =>

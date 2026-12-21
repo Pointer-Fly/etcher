@@ -192,6 +192,7 @@ function registerIpc(): void {
 	ipcMain.handle('a7a:get-state', () => service.getState());
 	ipcMain.handle('a7a:refresh', () => service.refresh());
 	ipcMain.handle('a7a:rescan-emmc', () => service.rescanEmmc());
+	ipcMain.handle('a7a:diagnose-emmc', () => service.diagnoseEmmc());
 	ipcMain.handle('a7a:cancel', () => service.cancel());
 	ipcMain.handle('a7a:clear-logs', () => service.clearLogs());
 	ipcMain.handle('a7a:disconnect', () => service.disconnect());
@@ -366,10 +367,6 @@ function startPresenceMonitor(): void {
 		}
 		if (!state.busy && !state.connected) {
 			await service.refresh();
-			const refreshed = service.getState();
-			if (refreshed.connected && !refreshed.busy) {
-				await service.rescanEmmc();
-			}
 		}
 	}, 1200);
 }

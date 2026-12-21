@@ -180,7 +180,15 @@ export class A7aService {
 	}
 
 	public async rescanEmmc(): Promise<A7aState> {
-		await this.runPublic('重新枚举 eMMC', async () => {
+		await this.runPublic('重新扫描 eMMC', async () => {
+			await this.ensureConnected();
+			await this.scanEmmcPrimaryOnly();
+		});
+		return this.getState();
+	}
+
+	public async diagnoseEmmc(): Promise<A7aState> {
+		await this.runPublic('1-bit 故障诊断', async () => {
 			await this.ensureConnected();
 			await this.rebindWithDiagnostics();
 		});
@@ -549,8 +557,7 @@ export class A7aService {
 					await this.reader.close();
 					this.state.connected = false;
 					this.state.backend = '';
-					this.state.emmc = null;
-					this.lastIdentity = '';
+					this.clearChipSnapshot();
 				}
 			}
 			throw error;
@@ -585,6 +592,33 @@ export class A7aService {
 		throw lastError instanceof Error
 			? lastError
 			: new Error('A7A USB3 设备未恢复');
+	}
+
+	private async scanEmmcPrimaryOnly(): Promise<void> {
+		this.state.busDiagnosis = null;
+		const candidate = { width: 8 as const, hz: 200_000_000, isp: true };
+		this.state.progress = { label: '检测 8-bit eMMC', completed: 0, total: 0 };
+		this.emitState();
+		this.log('扫描 eMMC · 8-bit · 200 MHz · ISP');
+		const attempt = await this.runConfigureAttempt(candidate);
+		if (attempt.discovered) {
+			const diagnosis = createBusDiagnosis(8, [attempt], attempt);
+			this.state.busDiagnosis = diagnosis;
+			this.lastIdentity = '';
+			await this.refreshCore();
+			this.log(`总线诊断：${diagnosis.headline}`, 'success');
+			return;
+		}
+
+		this.clearChipSnapshot();
+		this.state.connected = this.reader.isConnected;
+		this.state.backend = this.reader.isConnected ? 'SKUFS 006' : '';
+		this.state.progress = { label: '扫描完成', completed: 1, total: 1 };
+		this.emitState();
+		this.log(
+			`未检测到 eMMC${attempt.error ? `：${compactError(attempt.error)}` : ''}`,
+			'warning',
+		);
 	}
 
 	private async rebindWithDiagnostics(): Promise<void> {
@@ -627,9 +661,8 @@ export class A7aService {
 
 		const diagnosis = createBusDiagnosis(primaryWidth, attempts, active);
 		this.state.busDiagnosis = diagnosis;
-		this.lastIdentity = '';
 		if (!active) {
-			this.state.emmc = null;
+			this.clearChipSnapshot();
 			this.state.connected = this.reader.isConnected;
 			this.state.backend = this.reader.isConnected ? 'SKUFS 006' : '';
 			this.state.progress = { label: '诊断完成', completed: 1, total: 1 };
@@ -643,6 +676,14 @@ export class A7aService {
 			`总线诊断：${diagnosis.headline}。${diagnosis.summary}`,
 			diagnosis.status === 'healthy' ? 'success' : 'warning',
 		);
+	}
+
+	private clearChipSnapshot(): void {
+		this.state.emmc = null;
+		this.state.lastFormat = null;
+		this.state.speedTest = null;
+		this.state.burnResult = null;
+		this.lastIdentity = '';
 	}
 
 	private async runConfigureAttempt(candidate: {
@@ -806,8 +847,8 @@ export class A7aService {
 			if (!isProtocolFailure(error)) {
 				throw error;
 			}
-			this.state.emmc = null;
-			this.lastIdentity = '';
+			this.state.busDiagnosis = null;
+			this.clearChipSnapshot();
 			this.log('已连接 SKUFS 006，未检测到 eMMC', 'warning');
 			this.state.lastRefresh = new Date().toISOString();
 			return;
@@ -816,8 +857,8 @@ export class A7aService {
 		const areas = rawAreas.map(mapArea).filter((item) => item.node && item.cid.length === 32);
 		const userArea = areas.find((area) => area.label.toUpperCase() === 'USER');
 		if (!userArea) {
-			this.state.emmc = null;
-			this.lastIdentity = '';
+			this.state.busDiagnosis = null;
+			this.clearChipSnapshot();
 			this.log('SKUFS 006 没有返回 eMMC USER 区', 'warning');
 			this.state.lastRefresh = new Date().toISOString();
 			return;

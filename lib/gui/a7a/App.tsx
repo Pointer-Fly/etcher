@@ -83,10 +83,7 @@ export function App() {
 			.catch(() => undefined);
 		window.a7a
 			.refresh()
-			.then(async (snapshot) => {
-				if (snapshot.connected) {
-					snapshot = await window.a7a.rescanEmmc();
-				}
+			.then((snapshot) => {
 				if (active) {
 					setState(snapshot);
 				}
@@ -110,7 +107,7 @@ export function App() {
 	}, [state, page]);
 
 	const emmc = state?.emmc ?? null;
-	const connected = Boolean(state?.connected && emmc);
+	const hostConnected = Boolean(state?.connected);
 
 	const refresh = async () => {
 		setDriverMessage('');
@@ -120,6 +117,11 @@ export function App() {
 	const rescan = async () => {
 		setDriverMessage('');
 		setState(await window.a7a.rescanEmmc());
+	};
+
+	const diagnose = async () => {
+		setDriverMessage('');
+		setState(await window.a7a.diagnoseEmmc());
 	};
 
 	const disconnect = async () => {
@@ -280,16 +282,36 @@ export function App() {
 
 				{initializing && !state?.busy ? (
 					<ConnectingView label="正在连接 A7A…" />
-				) : connected && state && emmc ? (
+				) : state && hostConnected ? (
 					<div className="workspace">
 						<div className="page-column">
-							<DeviceSummary state={state} emmc={emmc} onRescan={rescan} />
+							{emmc ? (
+								<DeviceSummary
+									state={state}
+									emmc={emmc}
+									onRescan={rescan}
+									onDiagnose={diagnose}
+								/>
+							) : (
+								<EmptyDeviceSummary
+									state={state}
+									onRescan={rescan}
+									onDiagnose={diagnose}
+								/>
+							)}
 							{state.error ? <ErrorBanner message={state.error} /> : null}
 							<div className="page-scroll">
-								{page === 'overview' ? (
+								{!emmc ? (
+									<EmptyOverviewPage
+										state={state}
+										onRescan={rescan}
+										onDiagnose={diagnose}
+										onCancel={cancel}
+									/>
+								) : page === 'overview' ? (
 									<OverviewPage state={state} emmc={emmc} />
 								) : null}
-								{page === 'speed' ? (
+								{emmc && page === 'speed' ? (
 									<SpeedTestPage
 										state={state}
 										emmc={emmc}
@@ -297,7 +319,7 @@ export function App() {
 										onCancel={cancel}
 									/>
 								) : null}
-								{page === 'format' ? (
+								{emmc && page === 'format' ? (
 									<FormatPage
 										state={state}
 										emmc={emmc}
@@ -305,7 +327,7 @@ export function App() {
 										onCancel={cancel}
 									/>
 								) : null}
-								{page === 'burn' ? (
+								{emmc && page === 'burn' ? (
 									<BurnPage
 										state={state}
 										emmc={emmc}
@@ -318,8 +340,8 @@ export function App() {
 										onCancel={cancel}
 									/>
 								) : null}
-								{page === 'partitions' ? <PartitionsPage emmc={emmc} /> : null}
-								{page === 'images' ? (
+								{emmc && page === 'partitions' ? <PartitionsPage emmc={emmc} /> : null}
+								{emmc && page === 'images' ? (
 									<ImagesPage
 										state={state}
 										selectedImage={selectedImage}
@@ -342,7 +364,7 @@ export function App() {
 										onCancel={cancel}
 									/>
 								) : null}
-								{page === 'registers' ? <RegistersPage emmc={emmc} /> : null}
+								{emmc && page === 'registers' ? <RegistersPage emmc={emmc} /> : null}
 							</div>
 						</div>
 						<ActivityPanel state={state} onClear={clearLogs} />
@@ -382,7 +404,7 @@ function ConnectionCard({
 			<div className="connection-main">
 				<span className="connection-dot" aria-hidden="true" />
 				<div className="connection-copy">
-					<strong>{connected ? (model || 'eMMC') : '未连接'}</strong>
+					<strong>{connected ? (model || '无芯片') : '未连接'}</strong>
 					<span>
 						{connected
 							? `${state?.firmware?.firmware ? `SKUFS ${state.firmware.firmware}` : 'SKUFS'} · USB3`
@@ -410,10 +432,12 @@ function DeviceSummary({
 	state,
 	emmc,
 	onRescan,
+	onDiagnose,
 }: {
 	state: A7aState;
 	emmc: EmmcSnapshot;
 	onRescan: () => void;
+	onDiagnose: () => void;
 }) {
 	const ext = emmc.extCsd;
 	const fallback = state.busDiagnosis?.status === 'fallback' ? state.busDiagnosis : null;
@@ -448,15 +472,74 @@ function DeviceSummary({
 					value={ext ? `A ${lifeDisplay(ext.lifeA)} / B ${lifeDisplay(ext.lifeB)}` : '—'}
 				/>
 			</div>
-			<button
-				type="button"
-				className="btn secondary compact"
-				onClick={onRescan}
-				disabled={state.busy}
-			>
-				<Icon name="refresh" size={15} className={state.busy ? 'spin' : ''} />
-				<span>重新扫描</span>
-			</button>
+			<div className="device-actions">
+				<button
+					type="button"
+					className="btn secondary compact"
+					onClick={onRescan}
+					disabled={state.busy}
+				>
+					<Icon name="refresh" size={15} className={state.busy ? 'spin' : ''} />
+					<span>重新扫描</span>
+				</button>
+				<button
+					type="button"
+					className="btn secondary compact"
+					onClick={onDiagnose}
+					disabled={state.busy}
+					title="尝试 1-bit 降级诊断，可能触发 USB3 短暂重置"
+				>
+					<Icon name="alert" size={15} />
+					<span>1-bit 诊断</span>
+				</button>
+			</div>
+		</section>
+	);
+}
+
+function EmptyDeviceSummary({
+	state,
+	onRescan,
+	onDiagnose,
+}: {
+	state: A7aState;
+	onRescan: () => void;
+	onDiagnose: () => void;
+}) {
+	return (
+		<section className="device-summary empty-device" aria-label="当前未检测到芯片">
+			<div className="device-identity">
+				<div className="chip-icon empty" aria-hidden="true">
+					<Icon name="chip" size={24} />
+				</div>
+				<div className="device-title">
+					<strong>未检测到 eMMC</strong>
+					<span>
+						{state.firmware?.firmware ? `SKUFS ${state.firmware.firmware}` : 'SKUFS'} · USB3 已连接
+					</span>
+				</div>
+			</div>
+			<div className="summary-metrics">
+				<SummaryMetric label="容量" value="—" />
+				<SummaryMetric label="接口" value="—" />
+				<SummaryMetric label="寿命" value="—" />
+			</div>
+			<div className="device-actions">
+				<button type="button" className="btn secondary compact" onClick={onRescan} disabled={state.busy}>
+					<Icon name="refresh" size={15} className={state.busy ? 'spin' : ''} />
+					<span>重新扫描</span>
+				</button>
+				<button
+					type="button"
+					className="btn secondary compact"
+					onClick={onDiagnose}
+					disabled={state.busy}
+					title="尝试 1-bit 降级诊断，可能触发 USB3 短暂重置"
+				>
+					<Icon name="alert" size={15} />
+					<span>1-bit 诊断</span>
+				</button>
+			</div>
 		</section>
 	);
 }
@@ -522,6 +605,111 @@ function BusDiagnosisCard({ diagnosis }: { diagnosis: BusDiagnosisInfo }) {
 				</div>
 			</div>
 		</section>
+	);
+}
+
+function EmptyOverviewPage({
+	state,
+	onCancel,
+}: {
+	state: A7aState;
+	onRescan: () => void;
+	onDiagnose: () => void;
+	onCancel: () => void;
+}) {
+	return (
+		<div className="section-stack">
+			{state.busDiagnosis?.status === 'failed' ? (
+				<BusDiagnosisCard diagnosis={state.busDiagnosis} />
+			) : null}
+			<div className="overview-grid empty-overview">
+				<section className="card identity-card">
+					<div className="identity-card-head">
+						<div>
+							<div className="eyebrow">eMMC</div>
+							<h2>未检测到芯片</h2>
+							<p>A7A USB3 通信正常，等待检测 eMMC</p>
+						</div>
+						<span className="status-tag neutral">
+							<span className="status-dot" />
+							空
+						</span>
+					</div>
+					<dl className="data-grid">
+						<DataItem label="厂家" value="—" />
+						<DataItem label="厂家 ID" value="—" mono />
+						<DataItem label="产品版本" value="—" />
+						<DataItem label="序列号" value="—" mono />
+						<DataItem label="生产日期" value="—" />
+						<DataItem label="节点" value="—" mono />
+						<DataItem label="CID" value="—" mono wide />
+					</dl>
+				</section>
+
+				<section className="card">
+					<h3>容量与健康</h3>
+					<div className="hero-metric">
+						<strong>—</strong>
+						<span>—</span>
+					</div>
+					<LifeMeter label="寿命类型 A" used={0} />
+					<LifeMeter label="寿命类型 B" used={0} />
+					<div className="inline-stats">
+						<div>
+							<span>RPMB</span>
+							<strong>—</strong>
+						</div>
+						<div>
+							<span>Pre-EOL</span>
+							<strong>—</strong>
+						</div>
+						<div>
+							<span>RPMB 计数</span>
+							<strong>—</strong>
+						</div>
+					</div>
+				</section>
+
+				<section className="card">
+					<h3>总线与分区配置</h3>
+					<dl className="stack-list">
+						<DataItem label="接口模式" value="—" />
+						<DataItem label="总线位宽" value="—" />
+						<DataItem label="Boot 访问" value="—" />
+						<DataItem label="分区设置" value="—" />
+						<DataItem label="USER 写保护" value="—" />
+					</dl>
+				</section>
+
+				<section className="card">
+					<h3>固件</h3>
+					<dl className="stack-list">
+						<DataItem label="固件系列" value={state.firmware?.firmware ? `SKUFS ${state.firmware.firmware}` : 'SKUFS'} />
+						<DataItem label="协议版本" value={String(state.firmware?.protocol ?? '—')} />
+						<DataItem label="维护版本" value={String(state.firmwareStatus?.revision ?? '—')} />
+						<DataItem label="阶段" value={String(state.firmwareStatus?.phase ?? '—')} />
+						<DataItem label="启动 ID" value={shortHex(String(state.firmwareStatus?.boot ?? state.firmware?.boot ?? ''), 18)} mono />
+					</dl>
+				</section>
+
+				<section className="card">
+					<h3>存储区域</h3>
+					<div className="area-row empty-row">
+						<span className="area-label">—</span>
+						<span className="area-node">未检测到芯片</span>
+						<strong>—</strong>
+						<span className="area-access">—</span>
+					</div>
+				</section>
+			</div>
+
+			<OperationProgress
+				state={state}
+				onCancel={onCancel}
+				idleLeft="未检测到 eMMC"
+				idleRight="A7A USB3 已连接"
+			/>
+		</div>
 	);
 }
 

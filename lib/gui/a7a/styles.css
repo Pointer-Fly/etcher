@@ -365,6 +365,19 @@ input:focus-visible {
 	place-items: center;
 }
 
+.chip-icon.empty {
+	background: var(--surface-subtle);
+	color: var(--text-tertiary);
+}
+
+.device-actions {
+	display: flex;
+	align-items: center;
+	justify-content: flex-end;
+	gap: 6px;
+	flex-wrap: wrap;
+}
+
 .device-title {
 	min-width: 0;
 	display: flex;
