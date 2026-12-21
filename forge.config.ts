@@ -10,7 +10,6 @@ import { WebpackPlugin } from '@electron-forge/plugin-webpack';
 import { exec } from 'child_process';
 
 import { mainConfig, rendererConfig } from './webpack.config';
-import * as sidecar from './forge.sidecar';
 
 import { hostDependencies, productDescription } from './package.json';
 
@@ -34,16 +33,12 @@ const config: ForgeConfig = {
 	packagerConfig: {
 		asar: true,
 		icon: './assets/icon',
-		executableName: process.platform === 'linux' ? 'etcher' : 'Etcher',
-		appBundleId: 'io.balena.etcher',
+		executableName: 'A7A Programmer',
+		appBundleId: 'com.a7alab.programmer',
 		appCategoryType: 'public.app-category.developer-tools',
-		appCopyright: 'Copyright 2016-2026 Balena Ltd',
+		appCopyright: 'Copyright 2026 A7A Lab',
 		darwinDarkModeSupport: true,
-		protocols: [{ name: 'etcher', schemes: ['etcher'] }],
-		extraResource: [
-			'lib/shared/sudo/sudo-askpass.osascript-zh.js',
-			'lib/shared/sudo/sudo-askpass.osascript-en.js',
-		],
+		extraResource: ['./driver', './native/usb'],
 		osxSign: {
 			// `etcher-util` is the privileged helper invoked under sudo to write
 			// raw disk images: it gets its own entitlements, restricted to the
@@ -129,20 +124,19 @@ const config: ForgeConfig = {
 			mainConfig,
 			renderer: {
 				config: rendererConfig,
-				nodeIntegration: true,
+				nodeIntegration: false,
 				entryPoints: [
 					{
-						html: './lib/gui/app/index.html',
-						js: './lib/gui/app/renderer.ts',
+						html: './lib/gui/a7a/index.html',
+						js: './lib/gui/a7a/renderer.tsx',
 						name: 'main_window',
 						preload: {
-							js: './lib/gui/app/preload.ts',
+							js: './lib/gui/a7a/preload.ts',
 						},
 					},
 				],
 			},
 		}),
-		new sidecar.SidecarPlugin(),
 	],
 	hooks: {
 		postPackage: async (_forgeConfig, options) => {

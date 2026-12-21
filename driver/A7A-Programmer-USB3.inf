@@ -1,0 +1,31 @@
+[Version]
+Signature="$Windows NT$"
+Class=USBDevice
+ClassGuid={88BAE032-5A81-49f0-BC3D-A4FF138216D6}
+Provider=%ManufacturerName%
+DriverVer=12/21/2026,1.0.0.0
+PnpLockdown=1
+
+[Manufacturer]
+%ManufacturerName%=A7A,NTamd64
+
+[A7A.NTamd64]
+%A7ADeviceName%=A7A_Install, USB\VID_1209&PID_7A70
+
+[A7A_Install]
+Include=winusb.inf
+Needs=WINUSB.NT
+
+[A7A_Install.Services]
+Include=winusb.inf
+Needs=WINUSB.NT.Services
+
+[A7A_Install.HW]
+AddReg=A7A_AddReg
+
+[A7A_AddReg]
+HKR,,DeviceInterfaceGUIDs,0x10000,"{6F5D9C6A-3E6B-4D6B-9F6D-A7A120907A70}"
+
+[Strings]
+ManufacturerName="A7A Lab"
+A7ADeviceName="A7A Programmer USB3"

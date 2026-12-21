@@ -97,7 +97,7 @@ export const rendererConfig: Configuration = {
 
 export const mainConfig: Configuration = {
 	entry: {
-		etcher: './lib/gui/etcher.ts',
+		main: './lib/gui/a7a/main.ts',
 	},
 	module: {
 		rules,
