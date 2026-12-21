@@ -51,13 +51,22 @@ export const MIB = 1024 * 1024;
 export const GIB = 1024 * MIB;
 
 const MANUFACTURERS: Record<number, string> = {
+	0x00: 'SanDisk',
+	0x03: 'Toshiba / Kioxia',
 	0x11: 'Toshiba / Kioxia',
 	0x13: 'Micron',
 	0x15: 'Samsung',
+	0x2c: 'Kingston',
+	0x37: 'KingMax',
+	0x44: 'ATP',
 	0x45: 'SanDisk',
 	0x70: 'Kingston',
+	0x88: 'Foresee',
 	0x90: 'SK hynix',
+	0x9b: 'YMTC',
+	0xd6: 'Foresee',
 	0xec: 'ATP',
+	0xfe: 'Micron',
 };
 
 export function formatBytes(bytes: number): string {
@@ -97,10 +106,12 @@ export function parseCid(cidHex: string): CidInfo {
 	const major = b[9] >> 4;
 	const minor = b[9] & 0x0f;
 	const serialNumber = b.readUInt32BE(10);
-	const year = 1997 + (b[14] >> 4);
-	const month = b[14] & 0x0f;
+	// Linux mmc core exposes this modern eMMC encoding through sysfs "date":
+	// high nibble is month, low nibble is offset from 2013.
+	const month = (b[14] >> 4) & 0x0f;
+	const year = 2013 + (b[14] & 0x0f);
 	const productionDate =
-		month >= 1 && month <= 12 && year >= 1997 && year <= new Date().getFullYear() + 1
+		month >= 1 && month <= 12 && year >= 2013 && year <= new Date().getFullYear() + 1
 			? `${String(month).padStart(2, '0')}/${year}`
 			: '';
 	return {

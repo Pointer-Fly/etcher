@@ -20,11 +20,23 @@ test('CRC32 matches the standard check vector', () => {
 test('CID parser decodes the connected Y2P032 eMMC', () => {
 	const cid = parseCid('9b010059325030333200f3122075a977');
 	assert.equal(cid.manufacturerId, 0x9b);
+	assert.equal(cid.manufacturer, 'YMTC');
 	assert.equal(cid.oemId, '0100');
 	assert.equal(cid.productName, 'Y2P032');
 	assert.equal(cid.productRevision, '0.0');
 	assert.equal(cid.serial, '0xf3122075');
-	assert.equal(cid.productionDate, '09/2007');
+	assert.equal(cid.productionDate, '10/2022');
+});
+
+test('CID parser matches Linux sysfs date and Foresee manufacturer for C09G00', () => {
+	const cid = parseCid('d62d0043303947303051280d85143b29');
+	assert.equal(cid.cid, 'd62d0043303947303051280d85143b29');
+	assert.equal(cid.manufacturerId, 0xd6);
+	assert.equal(cid.manufacturer, 'Foresee');
+	assert.equal(cid.productName, 'C09G00');
+	assert.equal(cid.productRevision, '5.1');
+	assert.equal(cid.serial, '0x280d8514');
+	assert.equal(cid.productionDate, '03/2024');
 });
 
 test('EXT_CSD parser exposes capacity, bus mode, RPMB and health', () => {

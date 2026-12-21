@@ -73,6 +73,13 @@ SKUFS 006 revision 12。
   显示 `—`；设备摘要显示“未检测到 eMMC / USB3 已连接”。
 - 无芯片实测：点击重新扫描后 155 次 USB3 设备轮询全部在线、0 次掉线、
   0 次重枚举，日志仅记录一次“扫描 eMMC · 8-bit”和一次未检测到芯片。
+- CID 日期修正：现代 eMMC 的 MDT 字节高 4 位为月份、低 4 位为
+  `年份 = 2013 + offset`。C09G00 的 `...3b29` 现解析为 `03/2024`，
+  与板端 Linux `/sys/class/block/mmcblk1/device/date` 的 `03/2024` 一致。
+- 厂家 ID 补齐：依据 TianoCore EDK2 `mMmcManufacturers` 映射，`0x9B` 为
+  YMTC（Y2P032 现显示 `10/2022`），`0xD6` 为 Foresee（C09G00 现显示
+  `03/2024`）；同时补充表内 SanDisk、Toshiba、Kingston、KingMax、ATP、
+  Foresee、Micron 的其他已列条目。
 
 ## 构建
 
