@@ -36,7 +36,7 @@ const CMD_ERASE = 4;
 const CMD_FLUSH = 5;
 const CMD_TEST_PUSH = 6;
 const MAX_CONTROL_PAYLOAD = 4096;
-const IO_CHUNK = 65536;
+const IO_CHUNK = 1024 * 1024;
 
 interface EndpointDescriptorLike {
 	bmAttributes: number;
@@ -149,10 +149,41 @@ export class SkufsDevice {
 				this.intf = intf;
 				this.outEp = outEp;
 				this.inEp = inEp;
+				await this.drainInput();
 				await this.enqueue(async () => {
-					const product = await this.requestRaw(CMD_PING, 0, 0, 0, Buffer.alloc(0), Buffer.alloc(0));
-					if (!product.toString('ascii').startsWith('SKUF_OPEN_006')) {
-						throw new SkufsDeviceError(`设备返回未知固件标识：${product.toString('ascii')}`, 'PROTOCOL_ERROR');
+					for (let attempt = 0; attempt < 2; attempt++) {
+						outEp.timeout = 3000;
+						inEp.timeout = 3000;
+						try {
+							const product = await this.requestRaw(
+								CMD_PING,
+								0,
+								0,
+								0,
+								Buffer.alloc(0),
+								Buffer.alloc(0),
+							);
+							if (!product.toString('ascii').startsWith('SKUF_OPEN_006')) {
+								throw new SkufsDeviceError(
+									`设备返回未知固件标识：${product.toString('ascii')}`,
+									'PROTOCOL_ERROR',
+								);
+							}
+							return;
+						} catch (error) {
+							if (
+								attempt === 0 &&
+								error instanceof SkufsDeviceError &&
+								error.code === 'PROTOCOL_ERROR'
+							) {
+								await this.drainInput();
+								continue;
+							}
+							throw error;
+						} finally {
+							outEp.timeout = 60000;
+							inEp.timeout = 60000;
+						}
 					}
 				});
 				return;
@@ -407,6 +438,59 @@ export class SkufsDevice {
 		});
 	}
 
+	public writeGenerated(
+		target: string,
+		offset: number,
+		length: number,
+		buildChunk: (index: number, absoluteOffset: number, count: number) => Buffer,
+		onProgress?: (completed: number, total: number) => void,
+	): Promise<TransferSummary> {
+		return this.enqueue(async () => {
+			if (
+				!Number.isSafeInteger(offset) ||
+				!Number.isSafeInteger(length) ||
+				offset < 0 ||
+				offset % 512 !== 0 ||
+				length <= 0 ||
+				length % 512 !== 0
+			) {
+				throw new Error('数据长度和偏移必须是 512 字节的整数倍');
+			}
+			const requestId = this.nextRequestId++;
+			await this.sendRequest(
+				CMD_WRITE,
+				1,
+				requestId,
+				offset,
+				length,
+				Buffer.from(target, 'ascii'),
+				Buffer.alloc(0),
+			);
+			const hash = new Crc32();
+			let completed = 0;
+			let index = 0;
+			while (completed < length) {
+				this.throwIfCancelled();
+				const count = Math.min(IO_CHUNK, length - completed);
+				const data = buildChunk(index, offset + completed, count);
+				if (data.length !== count) {
+					throw new SkufsDeviceError('测试数据生成长度不一致', 'PROTOCOL_ERROR');
+				}
+				const frameHeader = Buffer.alloc(4);
+				frameHeader.writeUInt32LE(count, 0);
+				await this.writePacket(frameHeader);
+				await this.writePacket(data);
+				hash.update(data);
+				completed += count;
+				index++;
+				onProgress?.(completed, length);
+			}
+			const response = await this.readResponseHeader(requestId);
+			await this.consumeSuccess(response);
+			return { offset, bytes: completed, crc32: hash.hex() };
+		});
+	}
+
 	public erase(target: string, offset: number, length: number): Promise<void> {
 		return this.enqueue(async () => {
 			if (offset % 512 !== 0 || length % 512 !== 0) {
@@ -596,6 +680,39 @@ export class SkufsDevice {
 				`USB 写入失败：${error instanceof Error ? error.message : String(error)}`,
 				'USB_ERROR',
 			);
+		}
+	}
+
+	private async drainInput(): Promise<void> {
+		const inEp = this.inEp;
+		if (!inEp) {
+			return;
+		}
+		const started = Date.now();
+		let drained = 0;
+		inEp.timeout = 60;
+		try {
+			while (Date.now() - started < 800 && drained < 8 * 1024 * 1024) {
+				try {
+					const chunk = await inEp.transferAsync(65536);
+					if (!chunk || chunk.length === 0) {
+						break;
+					}
+					drained += chunk.length;
+				} catch (error) {
+					const errno =
+						typeof error === 'object' && error && 'errno' in error
+							? Number((error as { errno?: unknown }).errno)
+							: -1;
+					const message = error instanceof Error ? error.message : String(error);
+					if (errno === 2 || /timed?\s*out|timeout/i.test(message)) {
+						break;
+					}
+					throw error;
+				}
+			}
+		} finally {
+			inEp.timeout = 60000;
 		}
 	}
 

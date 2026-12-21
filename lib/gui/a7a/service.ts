@@ -1,5 +1,7 @@
 import { createHash } from 'crypto';
 import { createReadStream, promises as fs } from 'fs';
+import { performance } from 'perf_hooks';
+import { buildFat32Metadata, planFat32 } from './fat32';
 import type { CidInfo, ExtCsdInfo, GptPartition } from './protocol';
 import {
 	BYTES_PER_SECTOR,
@@ -8,6 +10,7 @@ import {
 	parseCid,
 	parseExtCsd,
 	parseGpt,
+	parseMbr,
 } from './protocol';
 import { SkufsDevice, SkufsDeviceError } from './skufs-device';
 
@@ -41,6 +44,7 @@ export interface EmmcSnapshot {
 	areas: EmmcAreaInfo[];
 	cid: CidInfo;
 	extCsd: ExtCsdInfo | null;
+	partitionTable: 'GPT' | 'MBR' | '';
 	partitions: GptPartition[];
 	partitionsError?: string;
 	rpmb: EmmcRpmbInfo | null;
@@ -68,6 +72,44 @@ export interface A7aProgress {
 	total: number;
 }
 
+export type FormatMode = 'erase' | 'zero' | 'fat32';
+
+export interface FormatResult {
+	mode: FormatMode;
+	elapsedMs: number;
+	filesystem?: 'FAT32';
+	partitionStartLba?: number;
+	partitionSectors?: number;
+	clusterSizeBytes?: number;
+	volumeLabel?: string;
+	finishedAt: string;
+}
+
+export interface SpeedTestResult {
+	offsetSector: number;
+	sizeBytes: number;
+	writeMs: number;
+	readMs: number;
+	writeMiBPerSec: number;
+	readMiBPerSec: number;
+	crc32: string;
+	verified: boolean;
+	cleaned: boolean;
+	finishedAt: string;
+}
+
+export interface BurnResult {
+	fileName: string;
+	filePath: string;
+	sizeBytes: number;
+	writeMs: number;
+	verifyMs?: number;
+	writeMiBPerSec: number;
+	verified: boolean;
+	elapsedMs: number;
+	finishedAt: string;
+}
+
 export interface A7aState {
 	connected: boolean;
 	busy: boolean;
@@ -80,6 +122,9 @@ export interface A7aState {
 	progress: A7aProgress | null;
 	logs: A7aLogEntry[];
 	lastRefresh: string;
+	lastFormat: FormatResult | null;
+	speedTest: SpeedTestResult | null;
+	burnResult: BurnResult | null;
 }
 
 const EMPTY_STATE: A7aState = {
@@ -94,7 +139,19 @@ const EMPTY_STATE: A7aState = {
 	progress: null,
 	logs: [],
 	lastRefresh: '',
+	lastFormat: null,
+	speedTest: null,
+	burnResult: null,
 };
+
+const TEST_PATTERN_TEMPLATE = (() => {
+	const block = Buffer.allocUnsafe(4096);
+	for (let index = 0; index < block.length; index++) {
+		block[index] = ((index * 37) ^ (index >>> 5) ^ 0x5a) & 0xff;
+	}
+	return block;
+})();
+const ZERO_CHUNK = Buffer.alloc(1024 * 1024);
 
 export class A7aService {
 	private reader = new SkufsDevice();
@@ -224,6 +281,222 @@ export class A7aService {
 			this.state.progress = { label: '擦除范围', completed: 1, total: 1 };
 			this.emitState();
 			this.log(`擦除 ${formatBytes(length)} 完成（LBA ${offsetSector}）`, 'success');
+		});
+		return this.getState();
+	}
+
+	public async formatEmmc(mode: FormatMode): Promise<A7aState> {
+		await this.runPublic('格式化 eMMC', async () => {
+			const emmc = this.requireEmmc();
+			if (emmc.area.readOnly) {
+				throw new Error('当前 eMMC USER 区为只读，无法格式化');
+			}
+			const started = performance.now();
+			this.state.lastFormat = null;
+			if (mode === 'erase') {
+				this.progressIndeterminate('快速擦除');
+				await this.reader.erase(emmc.area.target, 0, emmc.area.bytes);
+				await this.reader.flush(emmc.area.target);
+				const elapsedMs = performance.now() - started;
+				this.state.lastFormat = {
+					mode,
+					elapsedMs,
+					finishedAt: new Date().toISOString(),
+				};
+				this.log(`快速擦除完成 · ${formatBytes(emmc.area.bytes)} · ${formatDuration(elapsedMs)}`, 'success');
+				return;
+			}
+
+			if (mode === 'zero') {
+				const result = await this.reader.writeGenerated(
+					emmc.area.target,
+					0,
+					emmc.area.bytes,
+					(_index, _offset, count) =>
+						count === ZERO_CHUNK.length ? ZERO_CHUNK : ZERO_CHUNK.subarray(0, count),
+					(completed, total) => this.reportProgress('全盘清零', completed, total),
+				);
+				await this.reader.flush(emmc.area.target);
+				const elapsedMs = performance.now() - started;
+				this.state.lastFormat = {
+					mode,
+					elapsedMs,
+					finishedAt: new Date().toISOString(),
+				};
+				this.log(
+					`全盘清零完成 · ${formatBytes(emmc.area.bytes)} · ${formatDuration(elapsedMs)} · CRC32 ${result.crc32}`,
+					'success',
+				);
+				return;
+			}
+
+			const totalSectors = Math.floor(emmc.area.bytes / BYTES_PER_SECTOR);
+			const layout = planFat32(totalSectors);
+			this.progressIndeterminate('擦除旧分区');
+			await this.reader.erase(emmc.area.target, 0, emmc.area.bytes);
+			await this.reader.flush(emmc.area.target);
+			const writes = buildFat32Metadata(layout);
+			for (let index = 0; index < writes.length; index++) {
+				const write = writes[index];
+				await this.reader.writeBuffer(
+					emmc.area.target,
+					write.sectorOffset * BYTES_PER_SECTOR,
+					write.data,
+				);
+				this.reportProgress('写入 FAT32 元数据', index + 1, writes.length);
+			}
+			await this.reader.flush(emmc.area.target);
+			const partition: GptPartition = {
+				index: 1,
+				name: 'FAT32',
+				firstLba: String(layout.partitionStartLba),
+				lastLba: String(layout.partitionStartLba + layout.partitionSectors - 1),
+				sectors: String(layout.partitionSectors),
+				sizeBytes: String(layout.partitionSectors * BYTES_PER_SECTOR),
+				sizeDisplay: formatBytes(layout.partitionSectors * BYTES_PER_SECTOR),
+			};
+			emmc.partitionTable = 'MBR';
+			emmc.partitions = [partition];
+			const elapsedMs = performance.now() - started;
+			this.state.lastFormat = {
+				mode,
+				elapsedMs,
+				filesystem: 'FAT32',
+				partitionStartLba: layout.partitionStartLba,
+				partitionSectors: layout.partitionSectors,
+				clusterSizeBytes: layout.clusterSizeBytes,
+				volumeLabel: layout.volumeLabel,
+				finishedAt: new Date().toISOString(),
+			};
+			this.log(
+				`FAT32 格式化完成 · 起始 LBA ${layout.partitionStartLba} · 簇 ${formatBytes(layout.clusterSizeBytes)} · ${formatDuration(elapsedMs)}`,
+				'success',
+			);
+		});
+		return this.getState();
+	}
+
+	public async runSpeedTest(
+		offsetSector: number,
+		sizeMiB: number,
+		cleanup: boolean,
+	): Promise<A7aState> {
+		await this.runPublic('读写速度测试', async () => {
+			const emmc = this.requireEmmc();
+			const offset = safeMultiply(offsetSector, BYTES_PER_SECTOR);
+			const length = safeMultiply(sizeMiB, MIB);
+			this.validateRange(emmc, offset, length);
+			this.state.speedTest = null;
+
+			const writeStarted = performance.now();
+			const writeResult = await this.reader.writeGenerated(
+				emmc.area.target,
+				offset,
+				length,
+				(_index, _absoluteOffset, count) => buildPatternChunk(count),
+				(completed, total) => this.reportProgress('测速写入', completed, total),
+			);
+			await this.reader.flush(emmc.area.target);
+			const writeMs = performance.now() - writeStarted;
+
+			const readStarted = performance.now();
+			const readResult = await this.reader.readRange(
+				emmc.area.target,
+				offset,
+				length,
+				(_chunk, completed, total) => this.reportProgress('测速读取', completed, total),
+			);
+			const readMs = performance.now() - readStarted;
+			const verified = writeResult.crc32 === readResult.crc32;
+			const result: SpeedTestResult = {
+				offsetSector,
+				sizeBytes: length,
+				writeMs,
+				readMs,
+				writeMiBPerSec: throughputMiB(writeMs, length),
+				readMiBPerSec: throughputMiB(readMs, length),
+				crc32: readResult.crc32,
+				verified,
+				cleaned: false,
+				finishedAt: new Date().toISOString(),
+			};
+			this.state.speedTest = result;
+			if (!verified) {
+				throw new Error(
+					`测速回读校验失败：写入 CRC32 ${writeResult.crc32}，读取 CRC32 ${readResult.crc32}`,
+				);
+			}
+			if (cleanup) {
+				this.progressIndeterminate('清理测试区');
+				await this.reader.erase(emmc.area.target, offset, length);
+				await this.reader.flush(emmc.area.target);
+				result.cleaned = true;
+				this.state.speedTest = { ...result };
+			}
+			this.log(
+				`测速完成 · ${formatBytes(length)} · 写入 ${result.writeMiBPerSec.toFixed(1)} MiB/s · 读取 ${result.readMiBPerSec.toFixed(1)} MiB/s${cleanup ? ' · 测试区已擦除' : ''}`,
+				'success',
+			);
+		});
+		return this.getState();
+	}
+
+	public async burnImage(filePath: string, verify: boolean): Promise<A7aState> {
+		await this.runPublic('烧录镜像', async () => {
+			const emmc = this.requireEmmc();
+			const stat = await fs.stat(filePath);
+			this.validateRange(emmc, 0, stat.size);
+			this.state.burnResult = null;
+			const totalWork = verify ? stat.size * 2 : stat.size;
+			const started = performance.now();
+			const writeStarted = performance.now();
+			await this.reader.writeFromFile(
+				emmc.area.target,
+				0,
+				filePath,
+				(completed) => this.reportProgress('写入镜像', completed, totalWork),
+			);
+			await this.reader.flush(emmc.area.target);
+			const writeMs = performance.now() - writeStarted;
+			let verifyMs: number | undefined;
+			let verified = false;
+			if (verify) {
+				const verifyStarted = performance.now();
+				const fileSha256 = await hashFileSha256(filePath);
+				const deviceHash = createHash('sha256');
+				await this.reader.readRange(
+					emmc.area.target,
+					0,
+					stat.size,
+					(chunk, completed, total) => {
+						deviceHash.update(chunk);
+						this.reportProgress('校验镜像', stat.size + completed, stat.size + total);
+					},
+				);
+				const deviceSha256 = deviceHash.digest('hex');
+				if (fileSha256.toLowerCase() !== deviceSha256.toLowerCase()) {
+					throw new Error(`烧录校验失败：文件 ${fileSha256}，设备 ${deviceSha256}`);
+				}
+				verifyMs = performance.now() - verifyStarted;
+				verified = true;
+			}
+			const elapsedMs = performance.now() - started;
+			const fileName = filePath.split(/[\\/]/).pop() || filePath;
+			this.state.burnResult = {
+				fileName,
+				filePath,
+				sizeBytes: stat.size,
+				writeMs,
+				verifyMs,
+				writeMiBPerSec: throughputMiB(writeMs, stat.size),
+				verified,
+				elapsedMs,
+				finishedAt: new Date().toISOString(),
+			};
+			this.log(
+				`烧录完成 · ${fileName} · ${formatBytes(stat.size)} · 写入 ${this.state.burnResult.writeMiBPerSec.toFixed(1)} MiB/s${verified ? ' · SHA-256 校验通过' : ''} · ${formatDuration(elapsedMs)}`,
+				'success',
+			);
 		});
 		return this.getState();
 	}
@@ -378,6 +651,7 @@ export class A7aService {
 		}
 
 		let partitions: GptPartition[] = [];
+		let partitionTable: EmmcSnapshot['partitionTable'] = '';
 		let partitionsError: string | undefined;
 		const headerLength = Math.min(65536, userArea.bytes - (userArea.bytes % BYTES_PER_SECTOR));
 		if (headerLength >= 34 * BYTES_PER_SECTOR) {
@@ -386,7 +660,16 @@ export class A7aService {
 				this.state.progress = { label: '读取分区表', completed: 0, total: 0 };
 				this.emitState();
 				await this.reader.readRange(userArea.target, 0, headerLength, (chunk) => headerChunks.push(chunk));
-				partitions = parseGpt(Buffer.concat(headerChunks, headerLength));
+				const header = Buffer.concat(headerChunks, headerLength);
+				partitions = parseGpt(header);
+				if (partitions.length > 0) {
+					partitionTable = 'GPT';
+				} else {
+					partitions = parseMbr(header);
+					if (partitions.length > 0) {
+						partitionTable = 'MBR';
+					}
+				}
 			} catch (error) {
 				if (!isProtocolFailure(error)) {
 					throw error;
@@ -415,6 +698,7 @@ export class A7aService {
 			areas,
 			cid: parsedCid,
 			extCsd: parsedExtCsd,
+			partitionTable,
 			partitions,
 			partitionsError,
 			rpmb,
@@ -425,6 +709,9 @@ export class A7aService {
 		const identity = `${userArea.node}:${userArea.cid}`;
 		if (identity !== this.lastIdentity) {
 			this.lastIdentity = identity;
+			this.state.lastFormat = null;
+			this.state.speedTest = null;
+			this.state.burnResult = null;
 			this.log(
 				`识别 eMMC：${parsedCid.manufacturer} ${userArea.model || parsedCid.productName} · ${formatBytes(userArea.bytes)}`,
 				'success',
@@ -435,7 +722,7 @@ export class A7aService {
 				);
 			}
 			if (partitions.length > 0) {
-				this.log(`GPT：发现 ${partitions.length} 个分区`);
+				this.log(`${partitionTable}：发现 ${partitions.length} 个分区`);
 			}
 		}
 		if (partitionsError) {
@@ -487,15 +774,14 @@ export class A7aService {
 	}
 
 	private log(message: string, level: A7aLogEntry['level'] = 'info'): void {
-		this.state.logs = [
-			{
-				id: this.nextLogId++,
-				time: new Date().toLocaleTimeString('zh-CN', { hour12: false }),
-				level,
-				message,
-			},
-			...this.state.logs,
-		].slice(0, 200);
+		const next = {
+			id: this.nextLogId++,
+			time: new Date().toLocaleTimeString('zh-CN', { hour12: false }),
+			level,
+			message,
+		};
+		const logs = [...this.state.logs, next];
+		this.state.logs = logs.length > 200 ? logs.slice(-200) : logs;
 		this.emitState();
 	}
 
@@ -549,6 +835,38 @@ function safeMultiply(a: number, b: number): number {
 
 function errorMessage(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
+}
+
+function throughputMiB(elapsedMs: number, bytes: number): number {
+	if (elapsedMs <= 0) {
+		return 0;
+	}
+	return bytes / MIB / (elapsedMs / 1000);
+}
+
+function formatDuration(milliseconds: number): string {
+	if (milliseconds < 1000) {
+		return `${Math.round(milliseconds)} ms`;
+	}
+	const seconds = milliseconds / 1000;
+	if (seconds < 60) {
+		return `${seconds.toFixed(1)} s`;
+	}
+	const minutes = Math.floor(seconds / 60);
+	return `${minutes} 分 ${Math.round(seconds % 60)} 秒`;
+}
+
+function buildPatternChunk(count: number): Buffer {
+	const chunk = Buffer.allocUnsafe(count);
+	for (let offset = 0; offset < count; offset += TEST_PATTERN_TEMPLATE.length) {
+		TEST_PATTERN_TEMPLATE.copy(
+			chunk,
+			offset,
+			0,
+			Math.min(TEST_PATTERN_TEMPLATE.length, count - offset),
+		);
+	}
+	return chunk;
 }
 
 function isProtocolFailure(error: unknown): boolean {

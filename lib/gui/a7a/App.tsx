@@ -1,13 +1,29 @@
 import * as React from 'react';
 import type { PickedImage } from './api';
-import type { A7aLogEntry, A7aState, EmmcSnapshot } from './service';
+import type {
+	A7aLogEntry,
+	A7aState,
+	EmmcSnapshot,
+	FormatMode,
+} from './service';
 
-const { useEffect, useMemo, useState } = React;
+const { useEffect, useMemo, useRef, useState } = React;
 
-type Page = 'overview' | 'partitions' | 'images' | 'registers';
+type Page =
+	| 'overview'
+	| 'speed'
+	| 'format'
+	| 'burn'
+	| 'images'
+	| 'partitions'
+	| 'registers';
 type IconName =
 	| 'chip'
 	| 'overview'
+	| 'speed'
+	| 'format'
+	| 'burn'
+	| 'tools'
 	| 'partition'
 	| 'image'
 	| 'sliders'
@@ -28,9 +44,12 @@ const GIB = 1024 * 1024 * 1024;
 const MIB = 1024 * 1024;
 
 const NAV_ITEMS: Array<{ id: Page; label: string; icon: IconName }> = [
-	{ id: 'overview', label: '概览', icon: 'overview' },
+	{ id: 'overview', label: '检测', icon: 'overview' },
+	{ id: 'speed', label: '测速', icon: 'speed' },
+	{ id: 'format', label: '格式化', icon: 'format' },
+	{ id: 'burn', label: '烧录', icon: 'burn' },
+	{ id: 'images', label: '工具', icon: 'tools' },
 	{ id: 'partitions', label: '分区', icon: 'partition' },
-	{ id: 'images', label: '镜像', icon: 'image' },
 	{ id: 'registers', label: '寄存器', icon: 'sliders' },
 ];
 
@@ -42,6 +61,7 @@ export function App() {
 	const [offsetSector, setOffsetSector] = useState('0');
 	const [lengthMiB, setLengthMiB] = useState('16');
 	const [formError, setFormError] = useState('');
+	const [burnVerify, setBurnVerify] = useState(true);
 	const [driverInstalling, setDriverInstalling] = useState(false);
 	const [driverMessage, setDriverMessage] = useState('');
 
@@ -172,6 +192,31 @@ export function App() {
 		setState(await window.a7a.eraseRange(values.offset, values.length));
 	};
 
+	const formatEmmc = async (mode: FormatMode) => {
+		setState(await window.a7a.formatEmmc(mode));
+	};
+
+	const runSpeedTest = async (offset: number, sizeMiB: number, cleanup: boolean) => {
+		setState(await window.a7a.runSpeedTest(offset, sizeMiB, cleanup));
+	};
+
+	const burnImage = async (filePath: string, verify: boolean) => {
+		setState(await window.a7a.burnImage(filePath, verify));
+	};
+
+	const acceptDroppedImage = async (file: File) => {
+		const filePath = window.a7a.getPathForFile(file);
+		if (!filePath) {
+			return false;
+		}
+		const picked = await window.a7a.inspectImage(filePath);
+		if (!picked) {
+			return false;
+		}
+		setSelectedImage(picked);
+		return true;
+	};
+
 	const installDriver = async () => {
 		setDriverInstalling(true);
 		setDriverMessage('正在请求管理员权限…');
@@ -239,6 +284,35 @@ export function App() {
 							<div className="page-scroll">
 								{page === 'overview' ? (
 									<OverviewPage state={state} emmc={emmc} />
+								) : null}
+								{page === 'speed' ? (
+									<SpeedTestPage
+										state={state}
+										emmc={emmc}
+										onRun={runSpeedTest}
+										onCancel={cancel}
+									/>
+								) : null}
+								{page === 'format' ? (
+									<FormatPage
+										state={state}
+										emmc={emmc}
+										onFormat={formatEmmc}
+										onCancel={cancel}
+									/>
+								) : null}
+								{page === 'burn' ? (
+									<BurnPage
+										state={state}
+										emmc={emmc}
+										selectedImage={selectedImage}
+										verify={burnVerify}
+										onVerifyChange={setBurnVerify}
+										onChooseImage={chooseImage}
+										onDroppedFile={acceptDroppedImage}
+										onBurn={burnImage}
+										onCancel={cancel}
+									/>
 								) : null}
 								{page === 'partitions' ? <PartitionsPage emmc={emmc} /> : null}
 								{page === 'images' ? (
@@ -544,8 +618,10 @@ function PartitionsPage({ emmc }: { emmc: EmmcSnapshot }) {
 	return (
 		<div className="section-stack">
 			<div className="section-title-row">
-				<h2>GPT 分区</h2>
-				<span className="count-badge">{partitions.length}</span>
+				<h2>分区表</h2>
+				<span className="count-badge">
+					{emmc.partitionTable ? `${emmc.partitionTable} · ${partitions.length}` : partitions.length}
+				</span>
 			</div>
 			{emmc.partitionsError ? (
 				<div className="warning-banner">
@@ -558,7 +634,7 @@ function PartitionsPage({ emmc }: { emmc: EmmcSnapshot }) {
 					<div className="empty-icon">
 						<Icon name="partition" size={26} />
 					</div>
-					<strong>未发现 GPT 分区表</strong>
+					<strong>未发现分区表</strong>
 					<span>{formatBytes(emmc.area.bytes)} · {formatInteger(Math.floor(emmc.area.bytes / 512))} 扇区</span>
 				</div>
 			) : (
@@ -623,9 +699,6 @@ function ImagesPage({
 	onCancel: () => void;
 }) {
 	const disabled = state.busy;
-	const progress = state.progress;
-	const determinate = Boolean(progress && progress.total > 0);
-	const percent = progress && progress.total > 0 ? Math.min(100, (progress.completed / progress.total) * 100) : 0;
 	return (
 		<div className="section-stack">
 			<div className="section-title-row">
@@ -733,47 +806,560 @@ function ImagesPage({
 				</div>
 			</section>
 
-			<div className="progress-region" aria-live="polite">
-				{progress ? (
-					<>
-						<div className="progress-head">
-							<div>
-								<strong>{progress.label}</strong>
-								<span>
-									{determinate
-										? `${formatBytes(progress.completed)} / ${formatBytes(progress.total)}`
-										: '正在与设备通信'}
-								</span>
-							</div>
-							<div className="progress-controls">
-								{determinate ? <strong>{percent.toFixed(0)}%</strong> : null}
-								<button type="button" className="btn ghost compact" onClick={onCancel}>
-									取消
-								</button>
-							</div>
+			<OperationProgress
+				state={state}
+				onCancel={onCancel}
+				idleLeft={`LBA ${offsetSector || '—'} · ${lengthMiB || '—'} MiB`}
+				idleRight={state.emmc ? `${state.emmc.area.label} · /dev/${state.emmc.area.node}` : ''}
+			/>
+		</div>
+	);
+}
+
+function OperationProgress({
+	state,
+	onCancel,
+	idleLeft,
+	idleRight,
+}: {
+	state: A7aState;
+	onCancel: () => void;
+	idleLeft: string;
+	idleRight: string;
+}) {
+	const progress = state.progress;
+	const determinate = Boolean(progress && progress.total > 0);
+	const percent =
+		progress && progress.total > 0
+			? Math.min(100, (progress.completed / progress.total) * 100)
+			: 0;
+	return (
+		<div className="progress-region" aria-live="polite">
+			{progress ? (
+				<>
+					<div className="progress-head">
+						<div>
+							<strong>{progress.label}</strong>
+							<span>
+								{determinate
+									? `${formatBytes(progress.completed)} / ${formatBytes(progress.total)}`
+									: '正在与设备通信'}
+							</span>
 						</div>
-						<div
-							className={`progress-track ${determinate ? '' : 'indeterminate'}`}
-							role="progressbar"
-							aria-label={progress.label}
-							aria-valuemin={0}
-							aria-valuemax={100}
-							aria-valuenow={determinate ? Math.round(percent) : undefined}
-						>
-							<span style={determinate ? { width: `${percent}%` } : undefined} />
+						<div className="progress-controls">
+							{determinate ? <strong>{percent.toFixed(0)}%</strong> : null}
+							<button type="button" className="btn ghost compact" onClick={onCancel}>
+								取消
+							</button>
 						</div>
-					</>
-				) : (
-					<div className="progress-idle">
-						<span>
-							LBA {offsetSector || '—'} · {lengthMiB || '—'} MiB
-						</span>
-						<span>
-							{state.emmc ? `${state.emmc.area.label} · /dev/${state.emmc.area.node}` : ''}
+					</div>
+					<div
+						className={`progress-track ${determinate ? '' : 'indeterminate'}`}
+						role="progressbar"
+						aria-label={progress.label}
+						aria-valuemin={0}
+						aria-valuemax={100}
+						aria-valuenow={determinate ? Math.round(percent) : undefined}
+					>
+						<span style={determinate ? { width: `${percent}%` } : undefined} />
+					</div>
+				</>
+			) : (
+				<div className="progress-idle">
+					<span>{idleLeft}</span>
+					<span>{idleRight}</span>
+				</div>
+			)}
+		</div>
+	);
+}
+
+function SpeedTestPage({
+	state,
+	emmc,
+	onRun,
+	onCancel,
+}: {
+	state: A7aState;
+	emmc: EmmcSnapshot;
+	onRun: (offsetSector: number, sizeMiB: number, cleanup: boolean) => Promise<void>;
+	onCancel: () => void;
+}) {
+	const totalSectors = Math.floor(emmc.area.bytes / 512);
+	const [sizeMiB, setSizeMiB] = useState('64');
+	const [useTail, setUseTail] = useState(true);
+	const [offset, setOffset] = useState('');
+	const [cleanup, setCleanup] = useState(true);
+	const [formError, setFormError] = useState('');
+
+	const tailOffset = useMemo(() => {
+		const size = parseUnsignedInteger(sizeMiB);
+		if (!size || size <= 0) {
+			return '';
+		}
+		const sectors = size * (MIB / 512);
+		return String(Math.max(0, totalSectors - sectors));
+	}, [sizeMiB, totalSectors]);
+
+	useEffect(() => {
+		if (useTail) {
+			setOffset(tailOffset);
+		}
+	}, [tailOffset, useTail]);
+
+	const startTest = async () => {
+		const size = parseUnsignedInteger(sizeMiB);
+		if (!size || size <= 0) {
+			setFormError('测试大小必须是大于 0 的整数（MiB）');
+			return;
+		}
+		const start = parseUnsignedInteger(useTail ? tailOffset : offset);
+		if (start === null) {
+			setFormError('起始扇区必须是非负整数');
+			return;
+		}
+		if (start + size * (MIB / 512) > totalSectors) {
+			setFormError('测试范围超出 eMMC USER 区容量');
+			return;
+		}
+		setFormError('');
+		await onRun(start, size, cleanup);
+	};
+
+	const result = state.speedTest;
+	return (
+		<div className="section-stack">
+			<div className="section-title-row">
+				<h2>读写速度测试</h2>
+			</div>
+			<section className="card operation-card">
+				<div className="form-row speed-form-row">
+					<label className="field">
+						<span>测试大小</span>
+						<div className="input-wrap">
+							<input
+								type="text"
+								inputMode="numeric"
+								value={sizeMiB}
+								onChange={(event) => {
+									setSizeMiB(event.target.value.trim());
+									setFormError('');
+								}}
+								disabled={state.busy}
+								spellCheck={false}
+							/>
+							<em>MiB</em>
+						</div>
+					</label>
+					<label className="field">
+						<span>起始扇区</span>
+						<div className="input-wrap">
+							<input
+								type="text"
+								inputMode="numeric"
+								value={useTail ? tailOffset : offset}
+								onChange={(event) => {
+									setOffset(event.target.value.trim());
+									setFormError('');
+								}}
+								disabled={state.busy || useTail}
+								spellCheck={false}
+							/>
+							<em>LBA</em>
+						</div>
+					</label>
+				</div>
+				<div className="option-row">
+					<label className="checkbox-row">
+						<input
+							type="checkbox"
+							checked={useTail}
+							onChange={(event) => {
+								const checked = event.target.checked;
+								setUseTail(checked);
+								if (!checked) {
+									setOffset(tailOffset);
+								}
+							}}
+							disabled={state.busy}
+						/>
+						<span>使用芯片末尾区域</span>
+					</label>
+					<label className="checkbox-row">
+						<input
+							type="checkbox"
+							checked={cleanup}
+							onChange={(event) => setCleanup(event.target.checked)}
+							disabled={state.busy}
+						/>
+						<span>测速完成后擦除测试区</span>
+					</label>
+				</div>
+				{formError ? (
+					<div className="form-error" role="alert">
+						<Icon name="alert" size={14} />
+						<span>{formError}</span>
+					</div>
+				) : null}
+				<button
+					type="button"
+					className="btn primary action-button"
+					onClick={startTest}
+					disabled={state.busy}
+				>
+					<Icon name="speed" size={16} />
+					<span>开始测速</span>
+				</button>
+			</section>
+
+			<OperationProgress
+				state={state}
+				onCancel={onCancel}
+				idleLeft={`${sizeMiB || '—'} MiB · LBA ${useTail ? tailOffset || '—' : offset || '—'}`}
+				idleRight={`${emmc.area.model || emmc.cid.productName} · 回读 CRC32 校验`}
+			/>
+
+			{result ? (
+				<section className="card result-card">
+					<div className="result-head">
+						<div>
+							<span className="eyebrow">最近测速</span>
+							<h3>{formatBytes(result.sizeBytes)} 连续读写</h3>
+						</div>
+						<span className="status-tag good">
+							<span className="status-dot" />
+							校验通过
 						</span>
 					</div>
-				)}
+					<div className="speed-results">
+						<div className="speed-result">
+							<span>写入速度</span>
+							<strong>{result.writeMiBPerSec.toFixed(1)}</strong>
+							<em>MiB/s</em>
+						</div>
+						<div className="speed-result">
+							<span>读取速度</span>
+							<strong>{result.readMiBPerSec.toFixed(1)}</strong>
+							<em>MiB/s</em>
+						</div>
+					</div>
+					<div className="result-meta">
+						<span>写入 {formatDurationMs(result.writeMs)}</span>
+						<span>读取 {formatDurationMs(result.readMs)}</span>
+						<span>CRC32 {result.crc32}</span>
+						<span>{result.cleaned ? '测试区已擦除' : '测试区未擦除'}</span>
+					</div>
+				</section>
+			) : null}
+		</div>
+	);
+}
+
+const FORMAT_OPTIONS: Array<{ id: FormatMode; label: string; description: string }> = [
+	{
+		id: 'fat32',
+		label: 'FAT32 单分区',
+		description: '重建 MBR 和 FAT32 文件系统',
+	},
+	{
+		id: 'erase',
+		label: '快速擦除',
+		description: '丢弃 USER 区全部数据',
+	},
+	{
+		id: 'zero',
+		label: '全盘清零',
+		description: '向整个 USER 区写入 0',
+	},
+];
+
+function FormatPage({
+	state,
+	emmc,
+	onFormat,
+	onCancel,
+}: {
+	state: A7aState;
+	emmc: EmmcSnapshot;
+	onFormat: (mode: FormatMode) => Promise<void>;
+	onCancel: () => void;
+}) {
+	const [mode, setMode] = useState<FormatMode>('fat32');
+	const result = state.lastFormat;
+	const model = emmc.area.model || emmc.cid.productName || 'eMMC';
+	return (
+		<div className="section-stack">
+			<div className="section-title-row">
+				<h2>格式化</h2>
 			</div>
+			<section className="card operation-card">
+				<div className="format-target">
+					<div className="chip-icon" aria-hidden="true">
+						<Icon name="chip" size={22} />
+					</div>
+					<div>
+						<strong>{model}</strong>
+						<span>{formatBytes(emmc.area.bytes)} · USER 区</span>
+					</div>
+				</div>
+				<div className="format-options" role="radiogroup" aria-label="格式化方式">
+					{FORMAT_OPTIONS.map((option) => (
+						<label
+							key={option.id}
+							className={`format-option ${mode === option.id ? 'selected' : ''}`}
+						>
+							<input
+								type="radio"
+								name="format-mode"
+								value={option.id}
+								checked={mode === option.id}
+								onChange={() => setMode(option.id)}
+								disabled={state.busy}
+							/>
+							<span>
+								<strong>{option.label}</strong>
+								<em>{option.description}</em>
+							</span>
+						</label>
+					))}
+				</div>
+				<button
+					type="button"
+					className="btn primary danger-fill action-button"
+					onClick={() => onFormat(mode)}
+					disabled={state.busy || emmc.area.readOnly}
+				>
+					<Icon name="format" size={16} />
+					<span>开始格式化</span>
+				</button>
+			</section>
+
+			<OperationProgress
+				state={state}
+				onCancel={onCancel}
+				idleLeft={`${model} · ${formatBytes(emmc.area.bytes)}`}
+				idleRight={`${emmc.area.label} · /dev/${emmc.area.node}`}
+			/>
+
+			{result ? (
+				<section className="card result-card">
+					<div className="result-head">
+						<div>
+							<span className="eyebrow">最近格式化</span>
+							<h3>
+								{result.mode === 'fat32'
+									? 'FAT32 单分区'
+									: result.mode === 'zero'
+										? '全盘清零'
+										: '快速擦除'}
+							</h3>
+						</div>
+						<span className="status-tag good">
+							<span className="status-dot" />
+							已完成
+						</span>
+					</div>
+					{result.mode === 'fat32' ? (
+						<dl className="result-grid">
+							<DataItem label="文件系统" value={result.filesystem ?? 'FAT32'} />
+							<DataItem label="卷标" value={result.volumeLabel ?? '—'} />
+							<DataItem
+								label="起始 LBA"
+								value={String(result.partitionStartLba ?? '—')}
+								mono
+							/>
+							<DataItem
+								label="簇大小"
+								value={result.clusterSizeBytes ? formatBytes(result.clusterSizeBytes) : '—'}
+							/>
+						</dl>
+					) : null}
+					<div className="result-meta">
+						<span>耗时 {formatDurationMs(result.elapsedMs)}</span>
+					</div>
+				</section>
+			) : null}
+		</div>
+	);
+}
+
+function BurnPage({
+	state,
+	emmc,
+	selectedImage,
+	verify,
+	onVerifyChange,
+	onChooseImage,
+	onDroppedFile,
+	onBurn,
+	onCancel,
+}: {
+	state: A7aState;
+	emmc: EmmcSnapshot;
+	selectedImage: PickedImage | null;
+	verify: boolean;
+	onVerifyChange: (value: boolean) => void;
+	onChooseImage: () => void;
+	onDroppedFile: (file: File) => Promise<boolean>;
+	onBurn: (filePath: string, verify: boolean) => Promise<void>;
+	onCancel: () => void;
+}) {
+	const [dragging, setDragging] = useState(false);
+	const [dropError, setDropError] = useState('');
+	const model = emmc.area.model || emmc.cid.productName || 'eMMC';
+	const sizeError = selectedImage
+		? selectedImage.size > emmc.area.bytes
+			? `镜像大于目标容量 ${formatBytes(emmc.area.bytes)}`
+			: selectedImage.size === 0
+				? '镜像文件为空'
+				: selectedImage.size % 512 !== 0
+					? '镜像大小必须是 512 字节的整数倍'
+					: ''
+		: '';
+	const result = state.burnResult;
+
+	const dropFile = async (event: React.DragEvent<HTMLDivElement>) => {
+		event.preventDefault();
+		setDragging(false);
+		const file = event.dataTransfer.files?.[0];
+		if (!file) {
+			return;
+		}
+		setDropError('');
+		const accepted = await onDroppedFile(file);
+		if (!accepted) {
+			setDropError('无法读取拖入的镜像文件');
+		}
+	};
+
+	return (
+		<div className="section-stack">
+			<div className="section-title-row">
+				<h2>烧录镜像</h2>
+			</div>
+			<section className="card burn-card">
+				<div
+					className={`drop-zone ${dragging ? 'dragging' : ''} ${selectedImage ? 'has-file' : ''}`}
+					onDragEnter={(event) => {
+						event.preventDefault();
+						setDragging(true);
+					}}
+					onDragOver={(event) => event.preventDefault()}
+					onDragLeave={() => setDragging(false)}
+					onDrop={dropFile}
+				>
+					<div className="drop-icon" aria-hidden="true">
+						<Icon name={selectedImage ? 'file' : 'upload'} size={28} />
+					</div>
+					<div className="drop-copy">
+						{selectedImage ? (
+							<>
+								<strong title={selectedImage.path}>{selectedImage.name}</strong>
+								<span>
+									{formatBytes(selectedImage.size)} · {selectedImage.path}
+								</span>
+							</>
+						) : (
+							<>
+								<strong>拖入镜像文件</strong>
+								<span>支持 .img、.bin、.raw、.dd</span>
+							</>
+						)}
+					</div>
+					<button
+						type="button"
+						className="btn secondary compact"
+						onClick={onChooseImage}
+						disabled={state.busy}
+					>
+						选择镜像
+					</button>
+				</div>
+
+				<div className="burn-target">
+					<div className="chip-icon" aria-hidden="true">
+						<Icon name="chip" size={22} />
+					</div>
+					<div>
+						<span>目标设备</span>
+						<strong>{model}</strong>
+					</div>
+					<div className="burn-target-meta">
+						<span>{formatBytes(emmc.area.bytes)}</span>
+						<strong>USER · LBA 0</strong>
+					</div>
+				</div>
+
+				<div className="burn-footer">
+					<label className="checkbox-row">
+						<input
+							type="checkbox"
+							checked={verify}
+							onChange={(event) => onVerifyChange(event.target.checked)}
+							disabled={state.busy}
+						/>
+						<span>烧录后校验 SHA-256</span>
+					</label>
+					<button
+						type="button"
+						className="btn primary danger-fill burn-button"
+						onClick={() => selectedImage && onBurn(selectedImage.path, verify)}
+						disabled={state.busy || !selectedImage || Boolean(sizeError)}
+					>
+						<Icon name="burn" size={17} />
+						<span>开始烧录</span>
+					</button>
+				</div>
+				{dropError || sizeError ? (
+					<div className="form-error" role="alert">
+						<Icon name="alert" size={14} />
+						<span>{dropError || sizeError}</span>
+					</div>
+				) : null}
+			</section>
+
+			<OperationProgress
+				state={state}
+				onCancel={onCancel}
+				idleLeft={
+					selectedImage
+						? `${selectedImage.name} · ${formatBytes(selectedImage.size)}`
+						: '等待选择镜像'
+				}
+				idleRight={`${model} · LBA 0`}
+			/>
+
+			{result ? (
+				<section className="card result-card">
+					<div className="result-head">
+						<div>
+							<span className="eyebrow">最近烧录</span>
+							<h3>{result.fileName}</h3>
+						</div>
+						<span className={`status-tag ${result.verified ? 'good' : 'neutral'}`}>
+							<span className="status-dot" />
+							{result.verified ? '校验通过' : '烧录完成'}
+						</span>
+					</div>
+					<div className="speed-results">
+						<div className="speed-result">
+							<span>写入速度</span>
+							<strong>{result.writeMiBPerSec.toFixed(1)}</strong>
+							<em>MiB/s</em>
+						</div>
+						<div className="speed-result">
+							<span>总耗时</span>
+							<strong>{formatDurationMs(result.elapsedMs)}</strong>
+						</div>
+					</div>
+					<div className="result-meta">
+						<span>{formatBytes(result.sizeBytes)}</span>
+						<span>写入 {formatDurationMs(result.writeMs)}</span>
+						{result.verifyMs ? <span>校验 {formatDurationMs(result.verifyMs)}</span> : null}
+						<span>{result.fileName}</span>
+					</div>
+				</section>
+			) : null}
 		</div>
 	);
 }
@@ -855,6 +1441,13 @@ function ActivityPanel({
 	state: A7aState;
 	onClear: () => void;
 }) {
+	const listRef = useRef<HTMLDivElement>(null);
+	useEffect(() => {
+		const list = listRef.current;
+		if (list) {
+			list.scrollTop = list.scrollHeight;
+		}
+	}, [state.logs.length]);
 	return (
 		<aside className="activity-panel" aria-label="操作日志">
 			<header className="activity-head">
@@ -868,7 +1461,7 @@ function ActivityPanel({
 					清空
 				</button>
 			</header>
-			<div className="activity-list">
+			<div className="activity-list" ref={listRef}>
 				{state.logs.length === 0 ? (
 					<div className="activity-empty">暂无记录</div>
 				) : (
@@ -1025,6 +1618,34 @@ function iconContent(name: IconName): React.ReactNode {
 					<rect x="14" y="14" width="7" height="7" rx="1.5" />
 				</>
 			);
+		case 'speed':
+			return (
+				<>
+					<path d="M4 17a8 8 0 1 1 16 0" />
+					<path d="m12 14 4.5-6" />
+					<circle cx="12" cy="14" r="1.5" />
+				</>
+			);
+		case 'format':
+			return (
+				<>
+					<rect x="3" y="5" width="18" height="14" rx="2.5" />
+					<path d="M7 9h4M7 13h7M16 9h1M16 13h1" />
+				</>
+			);
+		case 'burn':
+			return (
+				<>
+					<path d="M12 3c1.8 3.7 5 5.3 5 9a5 5 0 0 1-10 0c0-2 .9-3.2 2-4.2 0 1.8.8 2.6 1.3 2.6.1-2.4.6-4.8 1.7-7.4Z" />
+					<path d="M12 18c-1.5 0-2.5-1-2.5-2.3 0-1.2.9-1.9 2.5-3.7 1.6 1.8 2.5 2.5 2.5 3.7 0 1.3-1 2.3-2.5 2.3Z" />
+				</>
+			);
+		case 'tools':
+			return (
+				<>
+					<path d="M14.5 6.5a4 4 0 0 0-5 5L4 17l3 3 5.5-5.5a4 4 0 0 0 5-5l-2.5 2.5-2.5-.5-.5-2.5 2.5-2.5Z" />
+				</>
+			);
 		case 'partition':
 			return (
 				<>
@@ -1167,6 +1788,18 @@ function formatBytes(bytes: number): string {
 
 function formatInteger(value: number): string {
 	return new Intl.NumberFormat('zh-CN').format(value);
+}
+
+function formatDurationMs(milliseconds: number): string {
+	if (milliseconds < 1000) {
+		return `${Math.round(milliseconds)} ms`;
+	}
+	const seconds = milliseconds / 1000;
+	if (seconds < 60) {
+		return `${seconds.toFixed(1)} s`;
+	}
+	const minutes = Math.floor(seconds / 60);
+	return `${minutes} 分 ${Math.round(seconds % 60)} 秒`;
 }
 
 function lifeDisplay(value: number): string {

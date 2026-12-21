@@ -1,4 +1,4 @@
-import type { A7aState } from './service';
+import type { A7aState, FormatMode } from './service';
 
 export interface PickedImage {
 	path: string;
@@ -15,10 +15,15 @@ export interface A7aApi {
 	writeImage(offsetSector: number, filePath: string): Promise<A7aState>;
 	verifyImage(offsetSector: number, filePath: string): Promise<A7aState>;
 	eraseRange(offsetSector: number, lengthMiB: number): Promise<A7aState>;
+	formatEmmc(mode: FormatMode): Promise<A7aState>;
+	runSpeedTest(offsetSector: number, sizeMiB: number, cleanup: boolean): Promise<A7aState>;
+	burnImage(filePath: string, verify: boolean): Promise<A7aState>;
 	cancel(): Promise<A7aState>;
 	clearLogs(): Promise<A7aState>;
 	disconnect(): Promise<A7aState>;
 	pickOpenImage(): Promise<PickedImage | null>;
+	inspectImage(filePath: string): Promise<PickedImage | null>;
+	getPathForFile(file: File): string;
 	pickSaveImage(defaultName: string): Promise<string | null>;
 	installDriver(): Promise<{ ok: boolean; message: string }>;
 }

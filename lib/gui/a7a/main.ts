@@ -9,7 +9,8 @@ import {
 	nativeTheme,
 	shell,
 } from 'electron';
-import { A7aService } from './service';
+import type { PickedImage } from './api';
+import { A7aService, type FormatMode } from './service';
 import { hasSkufsDevicePresent } from './skufs-device';
 
 declare const MAIN_WINDOW_WEBPACK_ENTRY: string;
@@ -174,6 +175,19 @@ function installDriver(): Promise<{ ok: boolean; message: string }> {
 	});
 }
 
+async function inspectImageFile(filePath: unknown): Promise<PickedImage | null> {
+	const file = assertNonEmptyString(filePath, '镜像路径');
+	try {
+		const stat = await fs.stat(file);
+		if (!stat.isFile()) {
+			return null;
+		}
+		return { path: file, name: path.basename(file), size: stat.size };
+	} catch {
+		return null;
+	}
+}
+
 function registerIpc(): void {
 	ipcMain.handle('a7a:get-state', () => service.getState());
 	ipcMain.handle('a7a:refresh', () => service.refresh());
@@ -221,6 +235,63 @@ function registerIpc(): void {
 		return accepted ? service.eraseRange(offset, length) : service.getState();
 	});
 
+	ipcMain.handle('a7a:format-emmc', async (_event, mode) => {
+		if (mode !== 'erase' && mode !== 'zero' && mode !== 'fat32') {
+			throw new Error('不支持的格式化模式');
+		}
+		const formatMode = mode as FormatMode;
+		const state = service.getState();
+		const model = state.emmc?.area.model || state.emmc?.cid.productName || 'eMMC';
+		const title =
+			formatMode === 'fat32'
+				? '格式化为 FAT32'
+				: formatMode === 'zero'
+					? '全盘清零'
+					: '快速擦除';
+		const action = formatMode === 'fat32' ? '格式化' : formatMode === 'zero' ? '清零' : '擦除';
+		const accepted = await confirmDestructive(
+			title,
+			`${action} ${model} 的整个 USER 区？`,
+			formatMode === 'fat32'
+				? '将擦除现有数据，并写入新的 MBR 与 FAT32 单分区。此操作无法撤销。'
+				: '整个 USER 区的原有数据都会被清除，此操作无法撤销。',
+			action,
+		);
+		return accepted ? service.formatEmmc(formatMode) : service.getState();
+	});
+
+	ipcMain.handle('a7a:run-speed-test', async (_event, offsetSector, sizeMiB, cleanup) => {
+		const offset = assertNonNegativeInteger(offsetSector, '起始扇区');
+		const size = assertNonNegativeInteger(sizeMiB, '测试大小');
+		if (size <= 0) {
+			throw new Error('测试大小必须大于 0 MiB');
+		}
+		const accepted = await confirmDestructive(
+			'读写速度测试',
+			`从 LBA ${offset} 写入 ${size} MiB 测试数据？`,
+			cleanup
+				? '测试范围原有数据会被覆盖，测速完成后会自动擦除该测试区。'
+				: '测试范围原有数据会被测试图案覆盖，此操作无法撤销。',
+			'开始测速',
+		);
+		return accepted ? service.runSpeedTest(offset, size, Boolean(cleanup)) : service.getState();
+	});
+
+	ipcMain.handle('a7a:burn-image', async (_event, filePath, verify) => {
+		const file = assertNonEmptyString(filePath, '镜像路径');
+		const state = service.getState();
+		const model = state.emmc?.area.model || state.emmc?.cid.productName || 'eMMC';
+		const image = await inspectImageFile(file);
+		const sizeLabel = image ? `${formatMegabytes(image.size)} · ` : '';
+		const accepted = await confirmDestructive(
+			'烧录镜像',
+			`将镜像烧录到 ${model}？`,
+			`${sizeLabel}${file}\n\n将从 LBA 0 开始覆盖整个 USER 区现有数据，此操作无法撤销。`,
+			'开始烧录',
+		);
+		return accepted ? service.burnImage(file, Boolean(verify)) : service.getState();
+	});
+
 	ipcMain.handle('a7a:pick-open-image', async () => {
 		const window = requireWindow();
 		if (!window) {
@@ -237,10 +308,10 @@ function registerIpc(): void {
 		if (result.canceled || result.filePaths.length === 0) {
 			return null;
 		}
-		const filePath = result.filePaths[0];
-		const stat = await fs.stat(filePath);
-		return { path: filePath, name: path.basename(filePath), size: stat.size };
+		return inspectImageFile(result.filePaths[0]);
 	});
+
+	ipcMain.handle('a7a:inspect-image', (_event, filePath) => inspectImageFile(filePath));
 
 	ipcMain.handle('a7a:pick-save-image', async (_event, defaultName) => {
 		const window = requireWindow();
@@ -265,6 +336,14 @@ function registerIpc(): void {
 		await service.disconnect();
 		return installDriver();
 	});
+}
+
+function formatMegabytes(bytes: number): string {
+	const gib = bytes / (1024 * 1024 * 1024);
+	if (gib >= 1) {
+		return `${gib.toFixed(2)} GiB`;
+	}
+	return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`;
 }
 
 function startPresenceMonitor(): void {

@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron';
+import { contextBridge, ipcRenderer, webUtils } from 'electron';
 import type { A7aApi } from './api';
 import type { A7aState } from './service';
 
@@ -19,10 +19,16 @@ const api: A7aApi = {
 		ipcRenderer.invoke('a7a:verify-image', offsetSector, filePath),
 	eraseRange: (offsetSector, lengthMiB) =>
 		ipcRenderer.invoke('a7a:erase-range', offsetSector, lengthMiB),
+	formatEmmc: (mode) => ipcRenderer.invoke('a7a:format-emmc', mode),
+	runSpeedTest: (offsetSector, sizeMiB, cleanup) =>
+		ipcRenderer.invoke('a7a:run-speed-test', offsetSector, sizeMiB, cleanup),
+	burnImage: (filePath, verify) => ipcRenderer.invoke('a7a:burn-image', filePath, verify),
 	cancel: () => ipcRenderer.invoke('a7a:cancel'),
 	clearLogs: () => ipcRenderer.invoke('a7a:clear-logs'),
 	disconnect: () => ipcRenderer.invoke('a7a:disconnect'),
 	pickOpenImage: () => ipcRenderer.invoke('a7a:pick-open-image'),
+	inspectImage: (filePath) => ipcRenderer.invoke('a7a:inspect-image', filePath),
+	getPathForFile: (file) => webUtils.getPathForFile(file),
 	pickSaveImage: (defaultName) => ipcRenderer.invoke('a7a:pick-save-image', defaultName),
 	installDriver: () => ipcRenderer.invoke('a7a:install-driver'),
 };

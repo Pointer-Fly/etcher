@@ -290,6 +290,41 @@ export function parseGpt(buffer: Buffer): GptPartition[] {
 	return result;
 }
 
+export function parseMbr(buffer: Buffer): GptPartition[] {
+	if (buffer.length < 512 || buffer[510] !== 0x55 || buffer[511] !== 0xaa) {
+		return [];
+	}
+	const result: GptPartition[] = [];
+	for (let index = 0; index < 4; index++) {
+		const offset = 446 + index * 16;
+		const type = buffer[offset + 4];
+		const first = buffer.readUInt32LE(offset + 8);
+		const sectors = buffer.readUInt32LE(offset + 12);
+		if (type === 0 || type === 0xee || first === 0 || sectors === 0) {
+			continue;
+		}
+		const name =
+			type === 0x0c || type === 0x0b
+				? 'FAT32'
+				: type === 0x07
+					? 'exFAT / NTFS'
+					: type === 0x83
+						? 'Linux'
+						: `0x${type.toString(16).padStart(2, '0').toUpperCase()}`;
+		const size = sectors * 512;
+		result.push({
+			index: result.length + 1,
+			name,
+			firstLba: String(first),
+			lastLba: String(first + sectors - 1),
+			sectors: String(sectors),
+			sizeBytes: String(size),
+			sizeDisplay: formatBytes(size),
+		});
+	}
+	return result;
+}
+
 export class Crc32 {
 	private crc = 0xffffffff;
 

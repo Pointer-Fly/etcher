@@ -6,7 +6,9 @@ import {
 	parseCid,
 	parseExtCsd,
 	parseGpt,
+	parseMbr,
 } from '../../lib/gui/a7a/protocol';
+import { buildFat32Metadata, planFat32 } from '../../lib/gui/a7a/fat32';
 
 test('CRC32 matches the standard check vector', () => {
 	const crc = new Crc32();
@@ -73,9 +75,58 @@ test('GPT parser reads partition names and LBA ranges', () => {
 	assert.equal(parts[0].sizeDisplay, '1.0 MiB');
 });
 
+test('MBR parser identifies the formatted FAT32 partition', () => {
+	const layout = planFat32(61_071_360);
+	const writes = buildFat32Metadata(layout, 0x12345678);
+	const mbr = writes.find((write) => write.sectorOffset === 0)?.data;
+	assert.ok(mbr);
+	const parts = parseMbr(mbr);
+	assert.equal(parts.length, 1);
+	assert.equal(parts[0].name, 'FAT32');
+	assert.equal(parts[0].firstLba, '2048');
+	assert.equal(parts[0].sectors, String(layout.partitionSectors));
+});
+
 test('formatBytes uses binary units', () => {
 	assert.equal(formatBytes(512), '512 B');
 	assert.equal(formatBytes(1536), '1536 B');
 	assert.equal(formatBytes(1024 * 1024), '1.0 MiB');
 	assert.equal(formatBytes(29.12 * 1024 * 1024 * 1024), '29.12 GiB');
+});
+
+test('FAT32 planner creates a valid large single partition', () => {
+	const layout = planFat32(61_071_360);
+	assert.equal(layout.partitionStartLba, 2048);
+	assert.equal(layout.partitionSectors, 61_069_312);
+	assert.equal(layout.sectorsPerCluster, 8);
+	assert.equal(layout.clusterSizeBytes, 4096);
+	assert.ok(layout.clusterCount > 65_525);
+	assert.ok(layout.clusterCount < 0x0ffffff5);
+});
+
+test('FAT32 metadata contains MBR, boot backup, FSInfo and mirrored FAT heads', () => {
+	const layout = planFat32(61_071_360);
+	const writes = buildFat32Metadata(layout, 0x12345678);
+	const bySector = new Map(writes.map((write) => [write.sectorOffset, write.data]));
+	const mbr = bySector.get(0);
+	const boot = bySector.get(2048);
+	const fsinfo = bySector.get(2049);
+	const fat1 = bySector.get(2048 + layout.reservedSectors);
+	const fat2 = bySector.get(2048 + layout.reservedSectors + layout.fatSizeSectors);
+	assert.ok(mbr && boot && fsinfo && fat1 && fat2);
+	assert.equal(mbr[510], 0x55);
+	assert.equal(mbr[511], 0xaa);
+	assert.equal(mbr[446 + 4], 0x0c);
+	assert.equal(mbr.readUInt32LE(446 + 8), 2048);
+	assert.equal(boot.subarray(82, 90).toString('ascii'), 'FAT32   ');
+	assert.equal(boot.readUInt32LE(32), layout.partitionSectors);
+	assert.equal(boot.readUInt32LE(36), layout.fatSizeSectors);
+	assert.equal(boot.readUInt32LE(44), 2);
+	assert.equal(fsinfo.readUInt32LE(0), 0x41615252);
+	assert.equal(fsinfo.readUInt32LE(484), 0x61417272);
+	assert.equal(fsinfo.readUInt32LE(508), 0xaa550000);
+	assert.equal(fat1.readUInt32LE(0), 0x0ffffff8);
+	assert.equal(fat1.readUInt32LE(8), 0x0fffffff);
+	assert.deepEqual(bySector.get(layout.partitionStartLba + 6), boot);
+	assert.deepEqual(fat2, fat1);
 });
