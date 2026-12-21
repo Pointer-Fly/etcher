@@ -261,21 +261,13 @@ function registerIpc(): void {
 		return accepted ? service.formatEmmc(formatMode) : service.getState();
 	});
 
-	ipcMain.handle('a7a:run-speed-test', async (_event, offsetSector, sizeMiB, cleanup) => {
+	ipcMain.handle('a7a:run-speed-test', (_event, offsetSector, sizeMiB, cleanup) => {
 		const offset = assertNonNegativeInteger(offsetSector, '起始扇区');
 		const size = assertNonNegativeInteger(sizeMiB, '测试大小');
 		if (size <= 0) {
 			throw new Error('测试大小必须大于 0 MiB');
 		}
-		const accepted = await confirmDestructive(
-			'读写速度测试',
-			`从 LBA ${offset} 写入 ${size} MiB 测试数据？`,
-			cleanup
-				? '测试范围原有数据会被覆盖，测速完成后会自动擦除该测试区。'
-				: '测试范围原有数据会被测试图案覆盖，此操作无法撤销。',
-			'开始测速',
-		);
-		return accepted ? service.runSpeedTest(offset, size, Boolean(cleanup)) : service.getState();
+		return service.runSpeedTest(offset, size, Boolean(cleanup));
 	});
 
 	ipcMain.handle('a7a:burn-image', async (_event, filePath, verify) => {

@@ -1131,6 +1131,75 @@ function OperationProgress({
 	);
 }
 
+function SpeedGauge({
+	value,
+	mode,
+	label,
+}: {
+	value: number;
+	mode: 'idle' | 'write' | 'read';
+	label: string;
+}) {
+	const max = 400;
+	const clamped = Math.max(0, Math.min(max, Number.isFinite(value) ? value : 0));
+	const progress = clamped / max;
+	const needleAngle = -90 + progress * 180;
+	const marks = [0, 100, 200, 300, 400].map((mark) => {
+		const theta = Math.PI - (mark / max) * Math.PI;
+		const outer = { x: 140 + Math.cos(theta) * 105, y: 150 - Math.sin(theta) * 105 };
+		const inner = { x: 140 + Math.cos(theta) * 96, y: 150 - Math.sin(theta) * 96 };
+		const text = { x: 140 + Math.cos(theta) * 79, y: 150 - Math.sin(theta) * 79 + 3 };
+		return { mark, outer, inner, text };
+	});
+	return (
+		<section className={`speed-gauge-card ${mode}`} aria-label="实时速度表">
+			<div className="gauge-head">
+				<span>速度表</span>
+				<span>{label}</span>
+			</div>
+			<svg className="speed-gauge" viewBox="0 0 280 170" role="img" aria-label={`${label} ${value.toFixed(1)} MiB/s`}>
+				<path className="gauge-track" d="M35 150 A105 105 0 0 1 245 150" pathLength={100} />
+				<path
+					className="gauge-value"
+					d="M35 150 A105 105 0 0 1 245 150"
+					pathLength={100}
+					strokeDasharray={`${progress * 100} 100`}
+				/>
+				{marks.map(({ mark, outer, inner, text }) => (
+					<g key={mark}>
+						<line
+							className="gauge-tick"
+							x1={inner.x}
+							y1={inner.y}
+							x2={outer.x}
+							y2={outer.y}
+						/>
+						<text className="gauge-label" x={text.x} y={text.y} textAnchor="middle">
+							{mark}
+						</text>
+					</g>
+				))}
+				<line
+					className="gauge-needle"
+					x1="140"
+					y1="150"
+					x2="140"
+					y2="64"
+					style={{
+						transformOrigin: '140px 150px',
+						transform: `rotate(${needleAngle}deg)`,
+					}}
+				/>
+				<circle className="gauge-hub" cx="140" cy="150" r="8" />
+			</svg>
+			<div className="gauge-readout">
+				<strong>{value.toFixed(1)}</strong>
+				<span>MiB/s</span>
+			</div>
+		</section>
+	);
+}
+
 function SpeedTestPage({
 	state,
 	emmc,
@@ -1143,26 +1212,10 @@ function SpeedTestPage({
 	onCancel: () => void;
 }) {
 	const totalSectors = Math.floor(emmc.area.bytes / 512);
-	const [sizeMiB, setSizeMiB] = useState('64');
-	const [useTail, setUseTail] = useState(true);
-	const [offset, setOffset] = useState('');
+	const [sizeMiB, setSizeMiB] = useState('256');
+	const [offset, setOffset] = useState('0');
 	const [cleanup, setCleanup] = useState(true);
 	const [formError, setFormError] = useState('');
-
-	const tailOffset = useMemo(() => {
-		const size = parseUnsignedInteger(sizeMiB);
-		if (!size || size <= 0) {
-			return '';
-		}
-		const sectors = size * (MIB / 512);
-		return String(Math.max(0, totalSectors - sectors));
-	}, [sizeMiB, totalSectors]);
-
-	useEffect(() => {
-		if (useTail) {
-			setOffset(tailOffset);
-		}
-	}, [tailOffset, useTail]);
 
 	const startTest = async () => {
 		const size = parseUnsignedInteger(sizeMiB);
@@ -1170,7 +1223,7 @@ function SpeedTestPage({
 			setFormError('测试大小必须是大于 0 的整数（MiB）');
 			return;
 		}
-		const start = parseUnsignedInteger(useTail ? tailOffset : offset);
+		const start = parseUnsignedInteger(offset);
 		if (start === null) {
 			setFormError('起始扇区必须是非负整数');
 			return;
@@ -1183,96 +1236,108 @@ function SpeedTestPage({
 		await onRun(start, size, cleanup);
 	};
 
+	const progress = state.progress;
+	const liveRate = progress?.bytesPerSec ? progress.bytesPerSec / MIB : 0;
+	const runningWrite = state.busy && progress?.label.includes('写入');
+	const runningRead = state.busy && progress?.label.includes('读取');
+	const mode: 'idle' | 'write' | 'read' = runningWrite
+		? 'write'
+		: runningRead
+			? 'read'
+			: state.busy
+				? 'idle'
+				: state.speedTest
+					? 'read'
+					: 'idle';
+	const gaugeValue = state.busy
+		? liveRate
+		: state.speedTest
+			? state.speedTest.readMiBPerSec
+			: 0;
+	const gaugeLabel = state.busy
+		? progress?.label ?? '正在测速'
+		: state.speedTest
+			? '上次读取速度'
+			: '等待测速';
 	const result = state.speedTest;
 	return (
 		<div className="section-stack">
 			<div className="section-title-row">
 				<h2>读写速度测试</h2>
 			</div>
-			<section className="card operation-card">
-				<div className="form-row speed-form-row">
-					<label className="field">
-						<span>测试大小</span>
-						<div className="input-wrap">
-							<input
-								type="text"
-								inputMode="numeric"
-								value={sizeMiB}
-								onChange={(event) => {
-									setSizeMiB(event.target.value.trim());
-									setFormError('');
-								}}
-								disabled={state.busy}
-								spellCheck={false}
-							/>
-							<em>MiB</em>
-						</div>
-					</label>
-					<label className="field">
-						<span>起始扇区</span>
-						<div className="input-wrap">
-							<input
-								type="text"
-								inputMode="numeric"
-								value={useTail ? tailOffset : offset}
-								onChange={(event) => {
-									setOffset(event.target.value.trim());
-									setFormError('');
-								}}
-								disabled={state.busy || useTail}
-								spellCheck={false}
-							/>
-							<em>LBA</em>
-						</div>
-					</label>
-				</div>
-				<div className="option-row">
-					<label className="checkbox-row">
-						<input
-							type="checkbox"
-							checked={useTail}
-							onChange={(event) => {
-								const checked = event.target.checked;
-								setUseTail(checked);
-								if (!checked) {
-									setOffset(tailOffset);
-								}
-							}}
-							disabled={state.busy}
-						/>
-						<span>使用芯片末尾区域</span>
-					</label>
-					<label className="checkbox-row">
-						<input
-							type="checkbox"
-							checked={cleanup}
-							onChange={(event) => setCleanup(event.target.checked)}
-							disabled={state.busy}
-						/>
-						<span>测速完成后擦除测试区</span>
-					</label>
-				</div>
-				{formError ? (
-					<div className="form-error" role="alert">
-						<Icon name="alert" size={14} />
-						<span>{formError}</span>
+			<div className="speed-layout">
+				<section className="card operation-card">
+					<div className="form-row speed-form-row">
+						<label className="field">
+							<span>测试大小</span>
+							<div className="input-wrap">
+								<input
+									type="text"
+									inputMode="numeric"
+									value={sizeMiB}
+									onChange={(event) => {
+										setSizeMiB(event.target.value.trim());
+										setFormError('');
+									}}
+									disabled={state.busy}
+									spellCheck={false}
+								/>
+								<em>MiB</em>
+							</div>
+						</label>
+						<label className="field">
+							<span>起始扇区</span>
+							<div className="input-wrap">
+								<input
+									type="text"
+									inputMode="numeric"
+									value={offset}
+									onChange={(event) => {
+										setOffset(event.target.value.trim());
+										setFormError('');
+									}}
+									disabled={state.busy}
+									spellCheck={false}
+								/>
+								<em>LBA</em>
+							</div>
+						</label>
 					</div>
-				) : null}
-				<button
-					type="button"
-					className="btn primary action-button"
-					onClick={startTest}
-					disabled={state.busy}
-				>
-					<Icon name="speed" size={16} />
-					<span>开始测速</span>
-				</button>
-			</section>
+					<div className="option-row">
+						<label className="checkbox-row">
+							<input
+								type="checkbox"
+								checked={cleanup}
+								onChange={(event) => setCleanup(event.target.checked)}
+								disabled={state.busy}
+							/>
+							<span>测速完成后擦除测试区</span>
+						</label>
+					</div>
+					{formError ? (
+						<div className="form-error" role="alert">
+							<Icon name="alert" size={14} />
+							<span>{formError}</span>
+						</div>
+					) : null}
+					<button
+						type="button"
+						className="btn primary action-button"
+						onClick={startTest}
+						disabled={state.busy}
+					>
+						<Icon name="speed" size={16} />
+						<span>开始测速</span>
+					</button>
+				</section>
+
+				<SpeedGauge value={gaugeValue} mode={mode} label={gaugeLabel} />
+			</div>
 
 			<OperationProgress
 				state={state}
 				onCancel={onCancel}
-				idleLeft={`${sizeMiB || '—'} MiB · LBA ${useTail ? tailOffset || '—' : offset || '—'}`}
+				idleLeft={`${sizeMiB || '—'} MiB · LBA ${offset || '—'}`}
 				idleRight={`${emmc.area.model || emmc.cid.productName} · 回读 CRC32 校验`}
 			/>
 
@@ -1301,6 +1366,7 @@ function SpeedTestPage({
 						</div>
 					</div>
 					<div className="result-meta">
+						<span>起始 LBA {result.offsetSector}</span>
 						<span>写入 {formatDurationMs(result.writeMs)}</span>
 						<span>读取 {formatDurationMs(result.readMs)}</span>
 						<span>CRC32 {result.crc32}</span>

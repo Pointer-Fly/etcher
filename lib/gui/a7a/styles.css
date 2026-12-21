@@ -1475,6 +1475,131 @@ input:focus-visible {
 	margin-bottom: 11px;
 }
 
+.speed-layout {
+	display: grid;
+	grid-template-columns: minmax(0, 1fr) 258px;
+	gap: 12px;
+	align-items: stretch;
+}
+
+.speed-layout .operation-card {
+	display: flex;
+	flex-direction: column;
+	justify-content: center;
+}
+
+.speed-gauge-card {
+	--gauge-color: var(--text-tertiary);
+	min-width: 0;
+	padding: 13px 14px 10px;
+	border: 1px solid var(--border);
+	border-radius: 14px;
+	background: var(--surface);
+	box-shadow: var(--shadow-card);
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	overflow: hidden;
+}
+
+.speed-gauge-card.read {
+	--gauge-color: var(--accent-fill);
+}
+
+.speed-gauge-card.write {
+	--gauge-color: var(--warning);
+}
+
+.gauge-head {
+	width: 100%;
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 8px;
+	color: var(--text-secondary);
+	font-size: 11px;
+	font-weight: 560;
+}
+
+.gauge-head span:last-child {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	color: var(--text-tertiary);
+	font-weight: 500;
+}
+
+.speed-gauge {
+	width: 100%;
+	max-width: 244px;
+	height: auto;
+	margin-top: 2px;
+	overflow: visible;
+}
+
+.gauge-track,
+.gauge-value {
+	fill: none;
+	stroke-width: 11;
+	stroke-linecap: round;
+}
+
+.gauge-track {
+	stroke: var(--surface-hover);
+}
+
+.gauge-value {
+	stroke: var(--gauge-color);
+	transition: stroke-dasharray 0.12s linear;
+}
+
+.gauge-tick {
+	stroke: var(--border-strong);
+	stroke-width: 1.5;
+	stroke-linecap: round;
+}
+
+.gauge-label {
+	fill: var(--text-tertiary);
+	font-family: var(--mono);
+	font-size: 10px;
+}
+
+.gauge-needle {
+	stroke: var(--text);
+	stroke-width: 3;
+	stroke-linecap: round;
+	transition: transform 0.12s linear;
+}
+
+.gauge-hub {
+	fill: var(--surface);
+	stroke: var(--gauge-color);
+	stroke-width: 3;
+}
+
+.gauge-readout {
+	margin-top: -12px;
+	display: flex;
+	align-items: baseline;
+	gap: 6px;
+	position: relative;
+	z-index: 1;
+}
+
+.gauge-readout strong {
+	font-size: 29px;
+	font-weight: 690;
+	line-height: 1;
+	letter-spacing: -0.03em;
+	font-variant-numeric: tabular-nums;
+}
+
+.gauge-readout span {
+	color: var(--text-secondary);
+	font-size: 11px;
+}
+
 .option-row {
 	margin-bottom: 14px;
 	display: flex;
@@ -1958,6 +2083,16 @@ input:focus-visible {
 	.sidebar {
 		width: 196px;
 		flex-basis: 196px;
+	}
+}
+
+@media (max-width: 1180px) {
+	.speed-layout {
+		grid-template-columns: 1fr;
+	}
+
+	.speed-gauge-card {
+		min-height: 220px;
 	}
 }
 

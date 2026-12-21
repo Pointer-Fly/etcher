@@ -76,6 +76,7 @@ export interface A7aProgress {
 	label: string;
 	completed: number;
 	total: number;
+	bytesPerSec?: number;
 }
 
 export type FormatMode = 'erase' | 'zero' | 'fat32';
@@ -388,22 +389,37 @@ export class A7aService {
 			this.state.speedTest = null;
 
 			const writeStarted = performance.now();
+			const writeThroughput = createLiveThroughput();
 			const writeResult = await this.reader.writeGenerated(
 				emmc.area.target,
 				offset,
 				length,
 				(_index, _absoluteOffset, count) => buildPatternChunk(count),
-				(completed, total) => this.reportProgress('测速写入', completed, total),
+				(completed, total) => {
+					this.reportProgress(
+						'测速写入',
+						completed,
+						total,
+						writeThroughput(completed),
+					);
+				},
 			);
-			await this.reader.flush(emmc.area.target);
-			const writeMs = performance.now() - writeStarted;
+			// CMD_WRITE acknowledges only after the firmware's bounded flush finishes.
+			const writeMs = Math.max(0.001, performance.now() - writeStarted);
 
 			const readStarted = performance.now();
+			const readThroughput = createLiveThroughput();
 			const readResult = await this.reader.readRange(
 				emmc.area.target,
 				offset,
 				length,
-				(_chunk, completed, total) => this.reportProgress('测速读取', completed, total),
+				(_chunk, completed, total) =>
+					this.reportProgress(
+						'测速读取',
+						completed,
+						total,
+						readThroughput(completed),
+					),
 			);
 			const readMs = performance.now() - readStarted;
 			const verified = writeResult.crc32 === readResult.crc32;
@@ -1006,13 +1022,18 @@ export class A7aService {
 		this.emitState();
 	}
 
-	private reportProgress(label: string, completed: number, total: number): void {
+	private reportProgress(
+		label: string,
+		completed: number,
+		total: number,
+		bytesPerSec?: number,
+	): void {
 		const now = Date.now();
 		if (completed < total && now - this.lastProgressEmit < 80) {
 			return;
 		}
 		this.lastProgressEmit = now;
-		this.state.progress = { label, completed, total };
+		this.state.progress = { label, completed, total, bytesPerSec };
 		this.emitState();
 	}
 
@@ -1111,6 +1132,30 @@ function throughputMiB(elapsedMs: number, bytes: number): number {
 		return 0;
 	}
 	return bytes / MIB / (elapsedMs / 1000);
+}
+
+function createLiveThroughput(): (bytes: number) => number {
+	const started = performance.now();
+	const samples = [{ time: started, bytes: 0 }];
+	let anchorIndex = 0;
+	return (bytes: number) => {
+		const now = performance.now();
+		if (now - started < 160) {
+			return 0;
+		}
+		samples.push({ time: now, bytes });
+		const cutoff = now - 500;
+		while (anchorIndex + 1 < samples.length && samples[anchorIndex + 1].time <= cutoff) {
+			anchorIndex++;
+		}
+		const anchor = samples[anchorIndex];
+		if (anchorIndex > 96) {
+			samples.splice(0, anchorIndex);
+			anchorIndex = 0;
+		}
+		const elapsed = (now - anchor.time) / 1000;
+		return elapsed > 0 ? Math.max(0, bytes - anchor.bytes) / elapsed : 0;
+	};
 }
 
 function formatDuration(milliseconds: number): string {

@@ -14,8 +14,12 @@
 - `lib/gui/a7a/main.ts` 负责窗口、IPC、破坏性操作确认、原生文件选择、
   驱动安装、USB3 插拔监听和明暗主题同步。
 - renderer 使用 contextIsolation，preload 只暴露 `window.a7a` 白名单 API。
-- 新增“测速”：用户指定 MiB 大小，按芯片末尾或自定义 LBA 执行原始连续写入、
-  回读 CRC32 校验、吞吐计算，并可自动擦除测试区。
+- 新增“测速”：默认从 LBA 0 连续写入 256 MiB、回读 CRC32 校验并可自动擦除
+  测试区；不再弹出测速确认框，测速中由速度表实时显示写入/读取瞬时吞吐。
+- 测速写入帧与数据合并为一次 USB Bulk 提交，读取保留 4 个并发 Bulk IN
+  请求；CRC32 改用 Node 原生 `zlib.crc32`，256 MiB 计算耗时约 48 ms。
+- 测速平均吞吐按端到端持久化完成时间计算（含固件应答前的刷盘），速度表用
+  500 ms 滑动窗口显示实时速度。
 - 新增“格式化”：快速擦除、全盘清零、MBR + FAT32 单分区；FAT32 元数据由
   `lib/gui/a7a/fat32.ts` 生成，7-Zip 已验证识别为 FAT32-LBA。
 - 新增 Etcher 式“烧录”：拖入/选择镜像，一键写入 LBA 0，可选 SHA-256 回读校验，
@@ -80,6 +84,14 @@ SKUFS 006 revision 12。
   YMTC（Y2P032 现显示 `10/2022`），`0xD6` 为 Foresee（C09G00 现显示
   `03/2024`）；同时补充表内 SanDisk、Toshiba、Kingston、KingMax、ATP、
   Foresee、Micron 的其他已列条目。
+- 0.6.0 测速实机（C09G00，HS400 8-bit，LBA 0，256 MiB）：端到端写入
+  `144.7 MiB/s`、读取 `232.6 MiB/s`，回读 CRC32 `82B78E25` 一致，测试区
+  擦除成功。实时速度表约稳定显示写 `155 MiB/s`、读 `224–238 MiB/s`。
+- 同板 Linux 直接对照：缓冲写 + `fsync` 为 `151 MB/s`（约 `144 MiB/s`），
+  O_DIRECT 写 `126 MB/s`，冷缓存缓冲读 `260 MB/s`，O_DIRECT 读
+  `196 MB/s`。固件 `WRITE flags=3` 直写路径实测比缓冲写慢（约
+  `117–137 MiB/s`），因此保留 `flags=1` 的批量缓冲写；当前速度已接近
+  该芯片与板卡组合的实测上限。
 
 ## 构建
 

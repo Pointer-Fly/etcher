@@ -1,3 +1,5 @@
+import { crc32 as nativeCrc32 } from 'zlib';
+
 export interface CidInfo {
 	cid: string;
 	manufacturerId: number;
@@ -337,19 +339,16 @@ export function parseMbr(buffer: Buffer): GptPartition[] {
 }
 
 export class Crc32 {
-	private crc = 0xffffffff;
+	private crc = 0;
 
 	public update(chunk: Buffer): void {
-		for (const byte of chunk) {
-			this.crc ^= byte;
-			for (let bit = 0; bit < 8; bit++) {
-				this.crc = (this.crc >>> 1) ^ (this.crc & 1 ? 0xedb88320 : 0);
-			}
+		if (chunk.length > 0) {
+			this.crc = nativeCrc32(chunk, this.crc) >>> 0;
 		}
 	}
 
 	public hex(): string {
-		return ((this.crc ^ 0xffffffff) >>> 0).toString(16).padStart(8, '0').toUpperCase();
+		return (this.crc >>> 0).toString(16).padStart(8, '0').toUpperCase();
 	}
 }
 

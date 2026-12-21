@@ -37,6 +37,7 @@ const CMD_FLUSH = 5;
 const CMD_TEST_PUSH = 6;
 const MAX_CONTROL_PAYLOAD = 4096;
 const IO_CHUNK = 1024 * 1024;
+const READ_QUEUE_DEPTH = 4;
 
 interface EndpointDescriptorLike {
 	bmAttributes: number;
@@ -308,14 +309,11 @@ export class SkufsDevice {
 			}
 			let completed = 0;
 			const hash = new Crc32();
-			while (completed < length) {
-				this.throwIfCancelled();
-				const count = Math.min(IO_CHUNK, length - completed);
-				const data = await this.readExact(count);
+			await this.readChunks(length, (data) => {
 				completed += data.length;
 				hash.update(data);
 				onChunk?.(data, completed, length);
-			}
+			});
 			return { offset, bytes: completed, crc32: hash.hex() };
 		});
 	}
@@ -348,15 +346,12 @@ export class SkufsDevice {
 			const hash = new Crc32();
 			let completed = 0;
 			try {
-				while (completed < length) {
-					this.throwIfCancelled();
-					const count = Math.min(IO_CHUNK, length - completed);
-					const data = await this.readExact(count);
+				await this.readChunks(length, async (data) => {
 					await handle.write(data);
 					hash.update(data);
 					completed += data.length;
 					onProgress?.(completed, length);
-				}
+				});
 			} finally {
 				await handle.close();
 			}
@@ -398,10 +393,7 @@ export class SkufsDevice {
 					if (result.bytesRead !== count) {
 						throw new Error('镜像文件长度在写入过程中发生变化');
 					}
-					const frameHeader = Buffer.alloc(4);
-					frameHeader.writeUInt32LE(count, 0);
-					await this.writePacket(frameHeader);
-					await this.writePacket(data);
+					await this.writeDataFrame(data);
 					hash.update(data);
 					completed += count;
 					onProgress?.(completed, length);
@@ -433,10 +425,7 @@ export class SkufsDevice {
 			for (let sent = 0; sent < data.length; sent += IO_CHUNK) {
 				this.throwIfCancelled();
 				const count = Math.min(IO_CHUNK, data.length - sent);
-				const frameHeader = Buffer.alloc(4);
-				frameHeader.writeUInt32LE(count, 0);
-				await this.writePacket(frameHeader);
-				await this.writePacket(data.subarray(sent, sent + count));
+				await this.writeDataFrame(data.subarray(sent, sent + count));
 			}
 			const response = await this.readResponseHeader(requestId);
 			await this.consumeSuccess(response);
@@ -484,10 +473,7 @@ export class SkufsDevice {
 				if (data.length !== count) {
 					throw new SkufsDeviceError('测试数据生成长度不一致', 'PROTOCOL_ERROR');
 				}
-				const frameHeader = Buffer.alloc(4);
-				frameHeader.writeUInt32LE(count, 0);
-				await this.writePacket(frameHeader);
-				await this.writePacket(data);
+				await this.writeDataFrame(data);
 				hash.update(data);
 				completed += count;
 				index++;
@@ -538,10 +524,7 @@ export class SkufsDevice {
 			for (let sent = 0; sent < data.length; sent += IO_CHUNK) {
 				this.throwIfCancelled();
 				const count = Math.min(IO_CHUNK, data.length - sent);
-				const frameHeader = Buffer.alloc(4);
-				frameHeader.writeUInt32LE(count, 0);
-				await this.writePacket(frameHeader);
-				await this.writePacket(data.subarray(sent, sent + count));
+				await this.writeDataFrame(data.subarray(sent, sent + count));
 			}
 			const response = await this.readResponseHeader(requestId);
 			const payload = await this.readPayload(response);
@@ -691,6 +674,13 @@ export class SkufsDevice {
 		}
 	}
 
+	private async writeDataFrame(data: Buffer): Promise<void> {
+		const frame = Buffer.allocUnsafe(4 + data.length);
+		frame.writeUInt32LE(data.length, 0);
+		data.copy(frame, 4);
+		await this.writePacket(frame);
+	}
+
 	private async drainInput(): Promise<void> {
 		const inEp = this.inEp;
 		if (!inEp) {
@@ -721,6 +711,75 @@ export class SkufsDevice {
 			}
 		} finally {
 			inEp.timeout = 60000;
+		}
+	}
+
+	private async readChunks(
+		length: number,
+		onChunk: (chunk: Buffer) => void | Promise<void>,
+	): Promise<void> {
+		const inEp = this.inEp;
+		if (!inEp) {
+			throw new SkufsDeviceError('USB Bulk IN 端点未连接', 'USB_ERROR');
+		}
+		type PendingRead = {
+			length: number;
+			promise: Promise<{ chunk?: Buffer; error?: unknown }>;
+		};
+		const pending: PendingRead[] = [];
+		let toSubmit = length;
+		const submit = (): void => {
+			if (toSubmit <= 0) {
+				return;
+			}
+			const count = Math.min(IO_CHUNK, toSubmit);
+			toSubmit -= count;
+			pending.push({
+				length: count,
+				promise: inEp.transferAsync(count).then(
+					(chunk) => ({ chunk }),
+					(error) => ({ error }),
+				),
+			});
+		};
+		for (let index = 0; index < READ_QUEUE_DEPTH; index++) {
+			submit();
+		}
+
+		let received = 0;
+		try {
+			while (received < length) {
+				this.throwIfCancelled();
+				const item = pending.shift();
+				if (!item) {
+					throw new SkufsDeviceError('USB 读取队列异常', 'PROTOCOL_ERROR');
+				}
+				const result = await item.promise;
+				if (result.error) {
+					throw new SkufsDeviceError(
+						`USB 读取失败：${errorMessage(result.error)}`,
+						'USB_ERROR',
+					);
+				}
+				const chunk = result.chunk;
+				if (!chunk || chunk.length === 0) {
+					throw new SkufsDeviceError('USB 读取返回 0 字节，设备可能已断开', 'USB_ERROR');
+				}
+				if (chunk.length !== item.length) {
+					throw new SkufsDeviceError(
+						`USB 读取包长度不一致：期望 ${item.length}，收到 ${chunk.length}`,
+						'PROTOCOL_ERROR',
+					);
+				}
+				received += chunk.length;
+				await onChunk(chunk);
+				submit();
+			}
+		} finally {
+			// Drain callbacks of already submitted reads without creating unhandled rejections.
+			for (const item of pending) {
+				void item.promise;
+			}
 		}
 	}
 
@@ -767,5 +826,9 @@ function bulkAttribute(endpoint: EndpointLike): number {
 
 function endpointDescriptor(endpoint: EndpointLike): EndpointDescriptorLike | undefined {
 	return endpoint.endpointDescriptor ?? endpoint.descriptor;
+}
+
+function errorMessage(error: unknown): string {
+	return error instanceof Error ? error.message : String(error);
 }
 
