@@ -2265,13 +2265,7 @@ input:focus-visible {
 	}
 }
 
-@media (max-width: 1120px) {
-	.workspace {
-		padding: 16px;
-		grid-template-columns: minmax(0, 1fr) clamp(244px, 27vw, 284px);
-		gap: 14px;
-	}
-
+@media (max-width: 1400px) {
 	.device-summary {
 		grid-template-columns: minmax(0, 1fr) auto;
 		gap: 9px 12px;
@@ -2283,6 +2277,14 @@ input:focus-visible {
 		justify-content: space-between;
 		padding-top: 9px;
 		border-top: 1px solid var(--border);
+	}
+}
+
+@media (max-width: 1120px) {
+	.workspace {
+		padding: 16px;
+		grid-template-columns: minmax(0, 1fr) clamp(244px, 27vw, 284px);
+		gap: 14px;
 	}
 
 	.data-grid {

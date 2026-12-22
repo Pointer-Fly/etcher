@@ -3,6 +3,7 @@ import { crc32 as nativeCrc32 } from 'zlib';
 export interface CidInfo {
 	cid: string;
 	manufacturerId: number;
+	manufacturerBank: number;
 	manufacturer: string;
 	oemId: string;
 	productName: string;
@@ -52,6 +53,8 @@ export const BYTES_PER_SECTOR = 512;
 export const MIB = 1024 * 1024;
 export const GIB = 1024 * MIB;
 
+// Legacy MID-only hints, not a complete JEDEC or part-number database.
+// See docs/A7A-EMMC-IDENTIFICATION.md for scope and evidence.
 const MANUFACTURERS: Record<number, string> = {
 	0x00: 'SanDisk',
 	0x03: 'Toshiba / Kioxia',
@@ -66,9 +69,14 @@ const MANUFACTURERS: Record<number, string> = {
 	0x88: 'Foresee',
 	0x90: 'SK hynix',
 	0x9b: 'YMTC',
-	0xd6: 'Foresee',
 	0xec: 'ATP',
 	0xfe: 'Micron',
+};
+
+// Physical sample identified by the owner on 2026-12-22. This must not become
+// a blanket assignment of MID 0xD6 (also used in FORESEE datasheets) to HOSIN.
+const CONFIRMED_SAMPLE_MANUFACTURERS: Record<string, string> = {
+	d62d0043303947303051280d85143b29: 'HOSIN（宏芯宇）',
 };
 
 export function formatBytes(bytes: number): string {
@@ -90,6 +98,7 @@ export function parseCid(cidHex: string): CidInfo {
 		return {
 			cid,
 			manufacturerId: 0,
+			manufacturerBank: 0,
 			manufacturer: '未知',
 			oemId: '',
 			productName: '',
@@ -119,8 +128,12 @@ export function parseCid(cidHex: string): CidInfo {
 	return {
 		cid,
 		manufacturerId,
-		manufacturer: MANUFACTURERS[manufacturerId] ?? `Unknown (0x${manufacturerId.toString(16).padStart(2, '0')})`,
-		oemId: b.subarray(1, 3).toString('hex').toUpperCase(),
+		manufacturerBank: b[1] >> 2,
+		manufacturer:
+			CONFIRMED_SAMPLE_MANUFACTURERS[cid] ??
+			MANUFACTURERS[manufacturerId] ??
+			`Unknown (0x${manufacturerId.toString(16).padStart(2, '0').toUpperCase()})`,
+		oemId: b[2].toString(16).padStart(2, '0').toUpperCase(),
 		productName,
 		productRevision: `${major}.${minor}`,
 		serial: `0x${serialNumber.toString(16).padStart(8, '0')}`,

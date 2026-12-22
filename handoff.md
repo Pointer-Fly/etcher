@@ -1,10 +1,10 @@
 # A7A Programmer 项目交接手册
 
-> Last updated: 2026-12-22 16:45 +08:00
+> Last updated: 2026-12-22 17:08 +08:00
 > Workspace: `C:\Users\24443\Documents\ChatGPT\auto_flash\etcher`
 > Repository: `https://github.com/Pointer-Fly/etcher.git`
 > Branch: `codex/a7a-electron-emmc`
-> Current deliverable: **A7A Programmer 0.7.0**
+> Current deliverable: **A7A Programmer 0.7.1**
 
 这是当前交接入口。外层 `auto_flash/handoff.md`、旧 `handoff/` 和
 `codex/multi-usb-flash` 分支属于旧 Etcher/A7TP 阶段。
@@ -17,14 +17,14 @@
 保留未连接时的主界面，把固件卡片移到设置，合并重复功能，并补充 Boot 区域与文件访问。
 文件访问范围已确认：**上位机内浏览目录、打开文件、导出文件**。
 
-0.7.0 已实现：
+0.7.1 已实现：
 
 - 原创 A7A 芯片图标，用于 EXE 资源和 BrowserWindow，替换 Etcher 图标。
 - 主导航收敛为“检测、作业、分区、设置”；作业内切换“测速、格式化、烧录、区间读写”。
 - “烧录”用于从 LBA 0 写整幅镜像并可回读校验；“区间读写”保留任意 LBA 读取、写入、校验、擦除。
 - 默认始终进入检测主界面，设备未连接时数据为“—”，导航仍可浏览，设备操作禁用。
 - 左下角仅显示 A7A 连接状态及连接/断开操作，不显示芯片型号。
-- 固件信息、WinUSB 驱动安装及 EXT_CSD 寄存器放入设置；标题栏右侧仅显示 USB3 状态。
+- 固件信息、WinUSB 驱动安装放入设置；EXT_CSD 寄存器位于检测页的折叠卡片；标题栏右侧仅显示 USB3 状态。
 - 传输类重命名为 `UsbDevice`，文件为 `usb-device.ts`，业务日志和代码使用 A7A 命名。
   **既有协议字节、VID/PID、握手保持兼容；第三方签名驱动原始文件与签名不修改。**
 - 分区页显示 USER、独立硬件 Boot1/Boot2、USER 内 GPT/MBR 分区及 RPMB 状态。
@@ -42,7 +42,7 @@
 
 本轮结果：
 
-- 严格 TypeScript 检查通过；22 项测试通过；Webpack 构建和 Windows 打包成功。
+- 严格 TypeScript 检查通过；23 项测试通过；Webpack 构建和 Windows 打包成功。
 - 打包程序的未连接空态、导航、禁用作业、Boot 区显示、ext4 文件浏览通过自动 UI 回归。
 - 浅色、深色及 980×680 窗口截图已检查，无页面横向溢出，无 JS 异常。
 - 检查了 40 组主题文字/背景对比度，最低 4.81:1；禁用控件不计入正常文字对比度。
@@ -60,13 +60,29 @@
 - ext4 解析有结构/范围检查，但不执行 fsck、不重放日志、不验证全部磁盘元数据校验和。
 - 目前只交付单设备实例。操作日志仍只保存在内存，不自动写磁盘。
 
+## 0.7.1 厂家识别修正
+
+用户要求 EXT_CSD 放回检测页，已完成，设置页只保留固件和驱动。
+新增 `docs/A7A-EMMC-IDENTIFICATION.md`，交付目录有同名副本，展示旧版完整 16 项表及公开手册依据。
+旧版只是 MID 硬编码提示，没有完整型号库；0xD6 无条件映射 Foresee 造成当前样本误判。
+本版删去 D6 通用映射，只对用户确认的完整 CID `d62d0043303947303051280d85143b29`
+显示 HOSIN（宏芯宇）；其他 D6 显示 Unknown，未声称拥有官方宏芯宇注册表。
+公开 FORESEE 手册确有 D6 产品，但 Bank/OID/PNM 与当前样本不同，详见对照文档。
+OID 改为第三字节，Bank index 为第二字节高六位，检测页分开显示。
+中等窗口摘要栏改两行，避免较长厂家名挤压容量/接口/寿命字段。
+
+本轮通过严格类型检查、23 项测试、构建打包和实机只读 UI 检查：
+检测页包含17项 EXT_CSD 已解析字段，设置页无寄存器，断开后无残留寄存器，
+重新连接显示 HOSIN、Bank 11、OID 00。未更改芯片内容或下位机。
+当前 EXT_CSD 显示的是已有解析字段，并非全部512字节逐项定义。
+0.7.0 发布提交为 `78b3651`；本轮0.7.1提交以当前分支末尾发布提交为准。
 ## 当前实机与连接
 
 2026-12-22 本轮读取到：
 
 | 项目 | 值 |
 |---|---|
-| 厂家/型号 | Foresee C09G00，厂家 ID `0xD6` |
+| 厂家/型号 | HOSIN（宏芯宇）C09G00，厂家 ID `0xD6`，Bank 11；用户确认实物样本 |
 | CID | `d62d0043303947303051280d85143b29` |
 | USER | 250,377,928,704 B，233.18 GiB，489,019,392 × 512 B |
 | Boot1/Boot2 | 各 4 MiB，固件报告只读 |
@@ -119,7 +135,7 @@ React renderer
 | `assets/a7a/` | 独立 PNG/ICO 图标 |
 | `scripts/generate-a7a-icon.ps1` | 可复现生成图标，无额外绘图库依赖 |
 | `scripts/build-a7a.cjs` / `package-a7a.cjs` | Electron 构建、打包、版本信息与原生模块 |
-| `tests/unit/a7a-protocol.test.ts` | 原有 11 项协议/格式化/诊断测试 |
+| `tests/unit/a7a-protocol.test.ts` | 12 项协议/格式化/诊断测试 |
 | `tests/unit/a7a-filesystem.test.ts` | 11 项文件读取、预览、损坏数据、Boot 和空状态测试 |
 
 上表未写完整路径的 TS/TSX 文件均在 `lib/gui/a7a/`。
@@ -170,11 +186,11 @@ node node_modules\typescript\bin\tsc --noEmit --strict --target es2019 `
   tests/unit/a7a-filesystem.test.ts
 node -r ts-node/register/transpile-only --test tests\unit\a7a-protocol.test.ts tests\unit\a7a-filesystem.test.ts
 node scripts\build-a7a.cjs
-$env:A7A_PACKAGE_DIR='out/A7A-Programmer-0.7.0-win32-x64'
+$env:A7A_PACKAGE_DIR='out/A7A-Programmer-0.7.1-win32-x64'
 node scripts\package-a7a.cjs
 ```
 
-打包版本号是 0.7.0。`A7A_PACKAGE_DIR` 可避开旧输出目录 app.asar 被占用的问题，
+打包版本号是 0.7.1。`A7A_PACKAGE_DIR` 可避开旧输出目录 app.asar 被占用的问题，
 目标必须位于 `out/`；未设置时仍输出 `out/A7A-Programmer-win32-x64`。
 不要删除 `out/Etcher-win32-x64`，打包脚本依赖该 Electron 44 基础运行时。
 原生 USB prebuild 复制到 `resources/usb`；签名驱动复制到 `resources/driver`；
@@ -183,8 +199,8 @@ node scripts\package-a7a.cjs
 交付文件：
 
 ```text
-H:\Linux\Radxa\Cubie\A7A\Programmer\A7A-Codex\A7A-Programmer-0.7.0\A7A Programmer.exe
-H:\Linux\Radxa\Cubie\A7A\Programmer\A7A-Codex\A7A-Programmer-Electron-0.7.0-win32-x64.zip
+H:\Linux\Radxa\Cubie\A7A\Programmer\A7A-Codex\A7A-Programmer-0.7.1\A7A Programmer.exe
+H:\Linux\Radxa\Cubie\A7A\Programmer\A7A-Codex\A7A-Programmer-Electron-0.7.1-win32-x64.zip
 H:\Linux\Radxa\Cubie\A7A\Programmer\A7A-Codex\A7A-Programmer-Electron-SHA256.txt
 H:\Linux\Radxa\Cubie\A7A\Programmer\A7A-Codex\A7A-Programmer-Handoff.md
 ```
@@ -192,12 +208,12 @@ H:\Linux\Radxa\Cubie\A7A\Programmer\A7A-Codex\A7A-Programmer-Handoff.md
 SHA-256：
 
 ```text
-EXE   0954A036215D671D495A38640BBD5B8B036727EBE988141563A1A3E812ABED42
-ASAR  3943724ADBB27D87FAAD734A68CD0A386DB2B39E8873402EBD758C6E2480C2E1
-ZIP   5207152D7808B830447B4AFD94D5097F02C56A90C7B196ACF83138975136AA4E
+EXE   79D18F06703174659C167DFCD13430DF05EDAAF2DA295627E82A23CA781B1760
+ASAR  F3C6ACE9EBE9AB80DC2346980F0F486501B24A2738E6B4E47490521590DD3719
+ZIP   66592926CF97AECDBDBDF66B42F39D0F661EF6F26B314E46ABA652CE0F60A06F
 ```
 
-0.6.1 功能基线提交为 `d5dd2c1`，上次交接为 `f3d2b68`；本轮变更以 0.7.0 发布提交为准。
+0.6.1 功能基线提交为 `d5dd2c1`，上次交接为 `f3d2b68`；本轮变更以 0.7.1 发布提交为准。
 上述 EXE、ZIP、校验文件和交接手册已同步到 H: 交付目录并核对哈希。
 调试实例已正常断开并关闭，已从 H: 启动正式实例，不带远程调试参数。
 推送：`git -c http.sslBackend=openssl push origin codex/a7a-electron-emmc`。
@@ -235,7 +251,7 @@ Git push、H: 写入通常要提升工具权限；默认 schannel 曾失败。
 本轮界面与只读文件访问无已知阻塞；特殊文件系统、文件修改、Windows 盘符挂载均未承诺支持。
 后续建议：
 
-1. 收集用户对 0.7.0 布局的反馈，使用不同拆机 eMMC 检查分区/目录兼容性。
+1. 收集用户对 0.7.1 布局的反馈，使用不同拆机 eMMC 检查分区/目录兼容性。
 2. 对当前不支持的格式逐一决定是否增加成熟库或板端只读服务；不要把不支持显示成空分区。
 3. 持久化操作日志，继续改善真实部分 OUT 残留的固件侧恢复。
 4. 大镜像及更多芯片做有明确范围授权的读写/取消回归，保留 0.6.1 已修复的帧对齐逻辑。

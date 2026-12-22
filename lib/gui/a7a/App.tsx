@@ -287,16 +287,22 @@ export function App() {
 						{state.error ? <ErrorBanner message={state.error} /> : null}
 						<div className="page-scroll">
 							{page === 'overview' ? (
-								emmc ? (
-									<OverviewPage state={state} emmc={emmc} />
-								) : (
-									<EmptyOverviewPage
-										state={state}
-										onRescan={rescan}
-										onDiagnose={diagnose}
-										onCancel={cancel}
-									/>
-								)
+								<div className="section-stack">
+									{emmc ? (
+										<OverviewPage state={state} emmc={emmc} />
+									) : (
+										<EmptyOverviewPage
+											state={state}
+											onRescan={rescan}
+											onDiagnose={diagnose}
+											onCancel={cancel}
+										/>
+									)}
+									<details className="card register-details">
+										<summary>EXT_CSD 寄存器</summary>
+										<RegistersPage emmc={emmc} />
+									</details>
+								</div>
 							) : null}
 							{page === 'operations' ? (
 								<div className="section-stack">
@@ -680,6 +686,8 @@ function EmptyOverviewPage({
 					<dl className="data-grid">
 						<DataItem label="厂家" value="—" />
 						<DataItem label="厂家 ID" value="—" mono />
+						<DataItem label="Bank" value="—" mono />
+						<DataItem label="OEM ID" value="—" mono />
 						<DataItem label="产品版本" value="—" />
 						<DataItem label="序列号" value="—" mono />
 						<DataItem label="生产日期" value="—" />
@@ -801,6 +809,8 @@ function OverviewPage({
 							value={`0x${emmc.cid.manufacturerId.toString(16).padStart(2, '0').toUpperCase()}`}
 							mono
 						/>
+						<DataItem label="Bank" value={String(emmc.cid.manufacturerBank)} mono />
+						<DataItem label="OEM ID" value={`0x${emmc.cid.oemId}`} mono />
 						<DataItem
 							label="产品版本"
 							value={emmc.cid.productRevision || '—'}
@@ -1027,10 +1037,6 @@ function SettingsPage({
 				</button>
 				{driverMessage ? <p role="status">{driverMessage}</p> : null}
 			</section>
-			<details className="card register-details">
-				<summary>EXT_CSD 寄存器</summary>
-				<RegistersPage emmc={state.emmc} />
-			</details>
 		</div>
 	);
 }
