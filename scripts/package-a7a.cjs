@@ -8,7 +8,7 @@ const rcedit=path.join(path.dirname(req.resolve('electron-winstaller/package.jso
 (async()=>{
  const root=process.cwd();
  const oldDir=path.resolve(root,'out/Etcher-win32-x64');
- const target=path.resolve(root,'out/A7A-Programmer-win32-x64');
+ const target=path.resolve(root,process.env.A7A_PACKAGE_DIR || 'out/A7A-Programmer-win32-x64');
  const stage=path.resolve(root,'../.build-tools/a7a-package-stage');
  if(!target.startsWith(path.resolve(root,'out')+path.sep)) throw Error('Unsafe target');
  if(!fs.existsSync(oldDir)) throw Error('Missing Electron runtime base: '+oldDir);
@@ -23,7 +23,7 @@ const rcedit=path.join(path.dirname(req.resolve('electron-winstaller/package.jso
  const exePath=path.join(target,'A7A Programmer.exe');
  fs.copyFileSync(path.join(oldDir,'Etcher.exe'),exePath);
  const pkg=JSON.parse(fs.readFileSync('package.json','utf8'));
- Object.assign(pkg,{name:'a7a-programmer',displayName:'A7A Programmer',productName:'A7A Programmer',version:'0.6.1',main:'.webpack/main',description:'A7A eMMC programmer',productDescription:'A7A eMMC programmer for SKUFS USB3 devices'});
+ Object.assign(pkg,{name:'a7a-programmer',displayName:'A7A Programmer',productName:'A7A Programmer',version:'0.7.0',main:'.webpack/main',description:'A7A eMMC programmer',productDescription:'A7A USB3 storage programmer'});
  fs.writeFileSync(path.join(stage,'package.json'),JSON.stringify(pkg,null,2)+'\n');
  copyFiltered(path.resolve(root,'.webpack/main'),path.join(stage,'.webpack/main'));
  copyFiltered(path.resolve(root,'.webpack/renderer'),path.join(stage,'.webpack/renderer'));
@@ -31,7 +31,8 @@ const rcedit=path.join(path.dirname(req.resolve('electron-winstaller/package.jso
  await asar.createPackageWithOptions(stage,path.join(resources,'app.asar'),{unpack:'**/*.{node,dll}',unpackDir:'**/native_modules'});
  fs.cpSync(path.resolve(root,'driver'),path.join(resources,'driver'),{recursive:true});
  fs.cpSync(path.resolve(root,'native/usb'),path.join(resources,'usb'),{recursive:true});
- const args=[exePath,'--set-icon',path.resolve(root,'assets/icon.ico'),'--set-file-version','0.6.1','--set-product-version','0.6.1','--set-version-string','ProductName','A7A Programmer','--set-version-string','FileDescription','A7A Programmer','--set-version-string','CompanyName','A7A Lab','--set-version-string','OriginalFilename','A7A Programmer.exe'];
+ fs.copyFileSync(path.resolve(root,'assets/a7a/icon.png'),path.join(resources,'a7a-icon.png'));
+ const args=[exePath,'--set-icon',path.resolve(root,'assets/a7a/icon.ico'),'--set-file-version','0.7.0','--set-product-version','0.7.0','--set-version-string','ProductName','A7A Programmer','--set-version-string','FileDescription','A7A Programmer','--set-version-string','CompanyName','A7A Lab','--set-version-string','OriginalFilename','A7A Programmer.exe'];
  const r=cp.spawnSync(rcedit,args,{encoding:'utf8'});
  if(r.status!==0) throw Error('rcedit failed: '+r.stderr+' '+r.stdout);
  console.log('Packaged:',exePath);

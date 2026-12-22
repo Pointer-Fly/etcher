@@ -2,6 +2,13 @@ import { createHash } from 'crypto';
 import { createReadStream, promises as fs } from 'fs';
 import { performance } from 'perf_hooks';
 import { buildFat32Metadata, planFat32 } from './fat32';
+import {
+	ReadonlyFilesystem,
+	type DirectoryListing,
+	type FilePreview,
+} from './filesystem';
+import { storageVolumes } from './volumes';
+import { createEmptyState } from './state';
 import type { BusDiagnosis, BusDiagnosticAttempt } from './bus-diagnosis';
 import { createBusDiagnosis } from './bus-diagnosis';
 import type { CidInfo, ExtCsdInfo, GptPartition } from './protocol';
@@ -14,11 +21,7 @@ import {
 	parseGpt,
 	parseMbr,
 } from './protocol';
-import {
-	SkufsDevice,
-	SkufsDeviceError,
-	hasSkufsDevicePresent,
-} from './skufs-device';
+import { UsbDevice, UsbDeviceError, hasUsbDevicePresent } from './usb-device';
 
 interface RawEmmcArea {
 	Node?: string;
@@ -120,7 +123,7 @@ export interface BurnResult {
 export interface A7aState {
 	connected: boolean;
 	busy: boolean;
-	backend: 'SKUFS 006' | '';
+	backend: 'A7A USB3' | '';
 	firmware: FirmwareInfo | null;
 	firmwareStatus: Record<string, unknown> | null;
 	power: Record<string, unknown> | null;
@@ -135,23 +138,7 @@ export interface A7aState {
 	busDiagnosis: BusDiagnosis | null;
 }
 
-const EMPTY_STATE: A7aState = {
-	connected: false,
-	busy: false,
-	backend: '',
-	firmware: null,
-	firmwareStatus: null,
-	power: null,
-	emmc: null,
-	error: '',
-	progress: null,
-	logs: [],
-	lastRefresh: '',
-	lastFormat: null,
-	speedTest: null,
-	burnResult: null,
-	busDiagnosis: null,
-};
+const EMPTY_STATE = createEmptyState();
 
 const TEST_PATTERN_TEMPLATE = (() => {
 	const block = Buffer.allocUnsafe(4096);
@@ -163,11 +150,12 @@ const TEST_PATTERN_TEMPLATE = (() => {
 const ZERO_CHUNK = Buffer.alloc(1024 * 1024);
 
 export class A7aService {
-	private reader = new SkufsDevice();
+	private reader = new UsbDevice();
 	private state: A7aState = cloneState(EMPTY_STATE);
 	private nextLogId = 1;
 	private lastIdentity = '';
 	private lastProgressEmit = 0;
+	private operationCancelled = false;
 
 	constructor(private readonly emit: (state: A7aState) => void) {}
 
@@ -175,7 +163,127 @@ export class A7aService {
 		return cloneState(this.state);
 	}
 
+	public async listFiles(
+		volumeId: string,
+		filePath: string,
+	): Promise<DirectoryListing> {
+		return this.run('浏览分区文件', async () => {
+			const filesystem = await this.openFilesystem(volumeId);
+			return filesystem.list(filePath);
+		});
+	}
+
+	public async previewFile(
+		volumeId: string,
+		filePath: string,
+	): Promise<FilePreview> {
+		return this.run('打开分区文件', async () => {
+			const filesystem = await this.openFilesystem(volumeId);
+			return filesystem.preview(filePath);
+		});
+	}
+
+	public async exportFile(
+		volumeId: string,
+		filePath: string,
+		destination: string,
+	): Promise<void> {
+		return this.run('导出分区文件', async () => {
+			const filesystem = await this.openFilesystem(volumeId);
+			const partial = `${destination}.partial`;
+			let handle: Awaited<ReturnType<typeof fs.open>> | undefined;
+			let created = false;
+			try {
+				handle = await fs.open(partial, 'wx');
+				created = true;
+				let written = 0;
+				for await (const chunk of filesystem.file(filePath)) {
+					this.checkOperationCancelled();
+					let pos = 0;
+					while (pos < chunk.length) {
+						const { bytesWritten } = await handle.write(
+							chunk,
+							pos,
+							chunk.length - pos,
+						);
+						if (!bytesWritten) {
+							throw new Error('本机文件写入失败');
+						}
+						pos += bytesWritten;
+					}
+					written += chunk.length;
+					this.reportProgress(`已导出 ${formatBytes(written)}`, 0, 0);
+				}
+				this.checkOperationCancelled();
+				await handle.close();
+				handle = undefined;
+				await fs.rename(partial, destination);
+				this.log(
+					`导出 ${filePath} · ${formatBytes(written)} · ${destination}`,
+					'success',
+				);
+			} catch (error) {
+				if (handle) {
+					await handle.close().catch(() => undefined);
+				}
+				if (created) {
+					await fs.unlink(partial).catch(() => undefined);
+				}
+				throw error;
+			}
+		});
+	}
+
+	private checkOperationCancelled(): void {
+		if (this.operationCancelled) {
+			throw new UsbDeviceError('操作已取消', 'CANCELLED');
+		}
+	}
+
+	private async openFilesystem(volumeId: string): Promise<ReadonlyFilesystem> {
+		const emmc = this.requireEmmc();
+		const volume = storageVolumes(emmc).find(
+			(item) => item.id === volumeId && item.browsable,
+		);
+		if (!volume) {
+			throw new Error('芯片或分区已变更，请重新选择');
+		}
+		const area = emmc.areas.find((item) => item.node === volume.node);
+		if (
+			!area ||
+			!Number.isSafeInteger(volume.offset) ||
+			!Number.isSafeInteger(volume.bytes) ||
+			volume.offset < 0 ||
+			volume.bytes <= 0 ||
+			volume.offset + volume.bytes > area.bytes
+		) {
+			throw new Error('分区范围无效');
+		}
+		const filesystem = new ReadonlyFilesystem(async (offset, length) => {
+			this.checkOperationCancelled();
+			const absolute = volume.offset + offset;
+			const aligned = Math.floor(absolute / 512) * 512;
+			const end = Math.ceil((absolute + length) / 512) * 512;
+			const chunks: Buffer[] = [];
+			await this.reader.readRange(
+				area.target,
+				aligned,
+				end - aligned,
+				(chunk) => chunks.push(chunk),
+			);
+			return Buffer.concat(chunks).subarray(
+				absolute - aligned,
+				absolute - aligned + length,
+			);
+		}, volume.bytes);
+		await filesystem.open();
+		return filesystem;
+	}
+
 	public async refresh(): Promise<A7aState> {
+		if (!this.state.connected && !hasUsbDevicePresent()) {
+			return this.getState();
+		}
 		await this.runPublic('刷新设备信息', () => this.refreshCore());
 		return this.getState();
 	}
@@ -196,7 +304,11 @@ export class A7aService {
 		return this.getState();
 	}
 
-	public async readImage(offsetSector: number, lengthMiB: number, filePath: string): Promise<A7aState> {
+	public async readImage(
+		offsetSector: number,
+		lengthMiB: number,
+		filePath: string,
+	): Promise<A7aState> {
 		await this.runPublic('读取镜像', async () => {
 			const emmc = this.requireEmmc();
 			const offset = safeMultiply(offsetSector, BYTES_PER_SECTOR);
@@ -209,11 +321,15 @@ export class A7aService {
 					offset,
 					length,
 					partialPath,
-					(completed, total) => this.reportProgress('读取镜像', completed, total),
+					(completed, total) =>
+						this.reportProgress('读取镜像', completed, total),
 				);
 				await fs.rename(partialPath, filePath);
 				this.reportProgress('读取镜像', length, length);
-				this.log(`读取 ${formatBytes(length)} 完成，CRC32 ${result.crc32}`, 'success');
+				this.log(
+					`读取 ${formatBytes(length)} 完成，CRC32 ${result.crc32}`,
+					'success',
+				);
 				this.log(`保存至 ${filePath}`);
 			} catch (error) {
 				await fs.unlink(partialPath).catch(() => undefined);
@@ -223,7 +339,10 @@ export class A7aService {
 		return this.getState();
 	}
 
-	public async writeImage(offsetSector: number, filePath: string): Promise<A7aState> {
+	public async writeImage(
+		offsetSector: number,
+		filePath: string,
+	): Promise<A7aState> {
 		await this.runPublic('写入镜像', async () => {
 			const emmc = this.requireEmmc();
 			const stat = await fs.stat(filePath);
@@ -237,12 +356,18 @@ export class A7aService {
 			);
 			this.reportProgress('写入镜像', stat.size, stat.size);
 			await this.reader.flush(emmc.area.target);
-			this.log(`写入 ${formatBytes(stat.size)} 并刷新缓存完成，CRC32 ${result.crc32}`, 'success');
+			this.log(
+				`写入 ${formatBytes(stat.size)} 并刷新缓存完成，CRC32 ${result.crc32}`,
+				'success',
+			);
 		});
 		return this.getState();
 	}
 
-	public async verifyImage(offsetSector: number, filePath: string): Promise<A7aState> {
+	public async verifyImage(
+		offsetSector: number,
+		filePath: string,
+	): Promise<A7aState> {
 		await this.runPublic('校验镜像', async () => {
 			const emmc = this.requireEmmc();
 			const stat = await fs.stat(filePath);
@@ -269,7 +394,10 @@ export class A7aService {
 		return this.getState();
 	}
 
-	public async eraseRange(offsetSector: number, lengthMiB: number): Promise<A7aState> {
+	public async eraseRange(
+		offsetSector: number,
+		lengthMiB: number,
+	): Promise<A7aState> {
 		await this.runPublic('擦除范围', async () => {
 			const emmc = this.requireEmmc();
 			const offset = safeMultiply(offsetSector, BYTES_PER_SECTOR);
@@ -280,7 +408,10 @@ export class A7aService {
 			await this.reader.flush(emmc.area.target);
 			this.state.progress = { label: '擦除范围', completed: 1, total: 1 };
 			this.emitState();
-			this.log(`擦除 ${formatBytes(length)} 完成（LBA ${offsetSector}）`, 'success');
+			this.log(
+				`擦除 ${formatBytes(length)} 完成（LBA ${offsetSector}）`,
+				'success',
+			);
 		});
 		return this.getState();
 	}
@@ -303,7 +434,10 @@ export class A7aService {
 					elapsedMs,
 					finishedAt: new Date().toISOString(),
 				};
-				this.log(`快速擦除完成 · ${formatBytes(emmc.area.bytes)} · ${formatDuration(elapsedMs)}`, 'success');
+				this.log(
+					`快速擦除完成 · ${formatBytes(emmc.area.bytes)} · ${formatDuration(elapsedMs)}`,
+					'success',
+				);
 				return;
 			}
 
@@ -313,8 +447,11 @@ export class A7aService {
 					0,
 					emmc.area.bytes,
 					(_index, _offset, count) =>
-						count === ZERO_CHUNK.length ? ZERO_CHUNK : ZERO_CHUNK.subarray(0, count),
-					(completed, total) => this.reportProgress('全盘清零', completed, total),
+						count === ZERO_CHUNK.length
+							? ZERO_CHUNK
+							: ZERO_CHUNK.subarray(0, count),
+					(completed, total) =>
+						this.reportProgress('全盘清零', completed, total),
 				);
 				await this.reader.flush(emmc.area.target);
 				const elapsedMs = performance.now() - started;
@@ -485,12 +622,18 @@ export class A7aService {
 					stat.size,
 					(chunk, completed, total) => {
 						deviceHash.update(chunk);
-						this.reportProgress('校验镜像', stat.size + completed, stat.size + total);
+						this.reportProgress(
+							'校验镜像',
+							stat.size + completed,
+							stat.size + total,
+						);
 					},
 				);
 				const deviceSha256 = deviceHash.digest('hex');
 				if (fileSha256.toLowerCase() !== deviceSha256.toLowerCase()) {
-					throw new Error(`烧录校验失败：文件 ${fileSha256}，设备 ${deviceSha256}`);
+					throw new Error(
+						`烧录校验失败：文件 ${fileSha256}，设备 ${deviceSha256}`,
+					);
 				}
 				verifyMs = performance.now() - verifyStarted;
 				verified = true;
@@ -518,6 +661,7 @@ export class A7aService {
 
 	public cancel(): A7aState {
 		if (this.state.busy) {
+			this.operationCancelled = true;
 			this.reader.cancelPending();
 		}
 		return this.getState();
@@ -540,7 +684,10 @@ export class A7aService {
 		return this.getState();
 	}
 
-	private async runPublic(label: string, task: () => Promise<void>): Promise<void> {
+	private async runPublic(
+		label: string,
+		task: () => Promise<void>,
+	): Promise<void> {
 		if (this.state.busy) {
 			return;
 		}
@@ -556,6 +703,7 @@ export class A7aService {
 			throw new Error('已有操作正在执行');
 		}
 		this.state.busy = true;
+		this.operationCancelled = false;
 		this.state.progress = { label, completed: 0, total: 0 };
 		this.state.error = '';
 		this.lastProgressEmit = 0;
@@ -569,7 +717,10 @@ export class A7aService {
 			} else {
 				this.state.error = message;
 				this.log(message, 'error');
-				if (error instanceof SkufsDeviceError && error.code !== 'PROTOCOL_ERROR') {
+				if (
+					error instanceof UsbDeviceError &&
+					error.code !== 'PROTOCOL_ERROR'
+				) {
 					await this.reader.close();
 					this.state.connected = false;
 					this.state.backend = '';
@@ -591,12 +742,12 @@ export class A7aService {
 			try {
 				await this.reader.connect();
 				this.state.connected = true;
-				this.state.backend = 'SKUFS 006';
+				this.state.backend = 'A7A USB3';
 				return;
 			} catch (error) {
 				lastError = error;
 				if (
-					error instanceof SkufsDeviceError &&
+					error instanceof UsbDeviceError &&
 					error.code === 'DEVICE_NOT_FOUND' &&
 					Date.now() >= deadline
 				) {
@@ -628,7 +779,7 @@ export class A7aService {
 
 		this.clearChipSnapshot();
 		this.state.connected = this.reader.isConnected;
-		this.state.backend = this.reader.isConnected ? 'SKUFS 006' : '';
+		this.state.backend = this.reader.isConnected ? 'A7A USB3' : '';
 		this.state.progress = { label: '扫描完成', completed: 1, total: 1 };
 		this.emitState();
 		this.log(
@@ -661,7 +812,11 @@ export class A7aService {
 		this.state.busDiagnosis = null;
 		for (const candidate of candidates) {
 			const busLabel = `${candidate.width}-bit · ${candidate.hz / 1_000_000} MHz${candidate.isp ? ' · ISP' : ''}`;
-			this.state.progress = { label: `尝试 ${busLabel}`, completed: 0, total: 0 };
+			this.state.progress = {
+				label: `尝试 ${busLabel}`,
+				completed: 0,
+				total: 0,
+			};
 			this.emitState();
 			this.log(`尝试 eMMC ${busLabel}`);
 			const attempt = await this.runConfigureAttempt(candidate);
@@ -680,10 +835,13 @@ export class A7aService {
 		if (!active) {
 			this.clearChipSnapshot();
 			this.state.connected = this.reader.isConnected;
-			this.state.backend = this.reader.isConnected ? 'SKUFS 006' : '';
+			this.state.backend = this.reader.isConnected ? 'A7A USB3' : '';
 			this.state.progress = { label: '诊断完成', completed: 1, total: 1 };
 			this.emitState();
-			this.log(`总线诊断：${diagnosis.headline}。${diagnosis.summary}`, 'error');
+			this.log(
+				`总线诊断：${diagnosis.headline}。${diagnosis.summary}`,
+				'error',
+			);
 			return;
 		}
 
@@ -772,7 +930,9 @@ export class A7aService {
 			}
 		}
 
-		const discovered = areas.some((area) => area.label.toUpperCase() === 'USER');
+		const discovered = areas.some(
+			(area) => area.label.toUpperCase() === 'USER',
+		);
 		return {
 			...candidate,
 			configureOk,
@@ -783,32 +943,38 @@ export class A7aService {
 	}
 
 	private async discoverEmmcAreas(): Promise<EmmcAreaInfo[]> {
-		const discovered = await this.reader.execute<RawEmmcArea[] | { areas?: RawEmmcArea[] }>(
-			'emmc.discover',
-		);
+		const discovered = await this.reader.execute<
+			RawEmmcArea[] | { areas?: RawEmmcArea[] }
+		>('emmc.discover');
 		const rawAreas = Array.isArray(discovered)
 			? discovered
 			: Array.isArray(discovered?.areas)
 				? discovered.areas
 				: [];
-		return rawAreas.map(mapArea).filter((item) => item.node && item.cid.length === 32);
+		return rawAreas
+			.map(mapArea)
+			.filter((item) => item.node && item.cid.length === 32);
 	}
 
 	private async reconnectAfterUsbCycle(): Promise<void> {
 		await this.closeReaderQuietly();
-		this.reader = new SkufsDevice();
+		this.reader = new UsbDevice();
 		this.state.connected = false;
 		this.state.backend = '';
-		this.state.progress = { label: '等待 A7A USB3 恢复', completed: 0, total: 0 };
+		this.state.progress = {
+			label: '等待 A7A USB3 恢复',
+			completed: 0,
+			total: 0,
+		};
 		this.emitState();
 		await sleep(250);
 		const deadline = Date.now() + 9000;
 		while (Date.now() < deadline) {
-			if (hasSkufsDevicePresent()) {
+			if (hasUsbDevicePresent()) {
 				try {
 					await this.reader.connect();
 					this.state.connected = true;
-					this.state.backend = 'SKUFS 006';
+					this.state.backend = 'A7A USB3';
 					return;
 				} catch {
 					// The composite gadget may still be re-enumerating.
@@ -835,7 +1001,8 @@ export class A7aService {
 		this.state.firmware = info && typeof info === 'object' ? info : null;
 
 		try {
-			this.state.firmwareStatus = await this.reader.execute<Record<string, unknown>>('firmware.status');
+			this.state.firmwareStatus =
+				await this.reader.execute<Record<string, unknown>>('firmware.status');
 		} catch (error) {
 			if (!isProtocolFailure(error)) {
 				throw error;
@@ -843,7 +1010,8 @@ export class A7aService {
 			this.state.firmwareStatus = null;
 		}
 		try {
-			this.state.power = await this.reader.execute<Record<string, unknown>>('power.status');
+			this.state.power =
+				await this.reader.execute<Record<string, unknown>>('power.status');
 		} catch (error) {
 			if (!isProtocolFailure(error)) {
 				throw error;
@@ -853,7 +1021,9 @@ export class A7aService {
 
 		let rawAreas: RawEmmcArea[] = [];
 		try {
-			const discovered = await this.reader.execute<RawEmmcArea[] | { areas?: RawEmmcArea[] }>('emmc.discover');
+			const discovered = await this.reader.execute<
+				RawEmmcArea[] | { areas?: RawEmmcArea[] }
+			>('emmc.discover');
 			rawAreas = Array.isArray(discovered)
 				? discovered
 				: Array.isArray(discovered?.areas)
@@ -865,17 +1035,19 @@ export class A7aService {
 			}
 			this.state.busDiagnosis = null;
 			this.clearChipSnapshot();
-			this.log('已连接 SKUFS 006，未检测到 eMMC', 'warning');
+			this.log('已连接 A7A USB3，未检测到 eMMC', 'warning');
 			this.state.lastRefresh = new Date().toISOString();
 			return;
 		}
 
-		const areas = rawAreas.map(mapArea).filter((item) => item.node && item.cid.length === 32);
+		const areas = rawAreas
+			.map(mapArea)
+			.filter((item) => item.node && item.cid.length === 32);
 		const userArea = areas.find((area) => area.label.toUpperCase() === 'USER');
 		if (!userArea) {
 			this.state.busDiagnosis = null;
 			this.clearChipSnapshot();
-			this.log('SKUFS 006 没有返回 eMMC USER 区', 'warning');
+			this.log('A7A USB3 没有返回 eMMC USER 区', 'warning');
 			this.state.lastRefresh = new Date().toISOString();
 			return;
 		}
@@ -896,7 +1068,10 @@ export class A7aService {
 			}
 			parsedExtCsd = parseExtCsd(match[1]);
 		} catch (error) {
-			if (!isProtocolFailure(error) && !(error instanceof Error && error.message.includes('EXT_CSD'))) {
+			if (
+				!isProtocolFailure(error) &&
+				!(error instanceof Error && error.message.includes('EXT_CSD'))
+			) {
 				throw error;
 			}
 			this.log(`EXT_CSD 暂不可用：${errorMessage(error)}`, 'warning');
@@ -905,13 +1080,18 @@ export class A7aService {
 		let partitions: GptPartition[] = [];
 		let partitionTable: EmmcSnapshot['partitionTable'] = '';
 		let partitionsError: string | undefined;
-		const headerLength = Math.min(65536, userArea.bytes - (userArea.bytes % BYTES_PER_SECTOR));
+		const headerLength = Math.min(
+			65536,
+			userArea.bytes - (userArea.bytes % BYTES_PER_SECTOR),
+		);
 		if (headerLength >= 34 * BYTES_PER_SECTOR) {
 			const headerChunks: Buffer[] = [];
 			try {
 				this.state.progress = { label: '读取分区表', completed: 0, total: 0 };
 				this.emitState();
-				await this.reader.readRange(userArea.target, 0, headerLength, (chunk) => headerChunks.push(chunk));
+				await this.reader.readRange(userArea.target, 0, headerLength, (chunk) =>
+					headerChunks.push(chunk),
+				);
 				const header = Buffer.concat(headerChunks, headerLength);
 				partitions = parseGpt(header);
 				if (partitions.length > 0) {
@@ -1001,7 +1181,11 @@ export class A7aService {
 		return this.state.emmc;
 	}
 
-	private validateRange(emmc: EmmcSnapshot, offset: number, length: number): void {
+	private validateRange(
+		emmc: EmmcSnapshot,
+		offset: number,
+		length: number,
+	): void {
 		if (
 			!Number.isSafeInteger(offset) ||
 			!Number.isSafeInteger(length) ||
@@ -1013,7 +1197,9 @@ export class A7aService {
 			throw new Error('偏移和长度必须是 512 字节的正整数倍');
 		}
 		if (offset + length > emmc.area.bytes) {
-			throw new Error(`范围超出 eMMC USER 区容量 ${formatBytes(emmc.area.bytes)}`);
+			throw new Error(
+				`范围超出 eMMC USER 区容量 ${formatBytes(emmc.area.bytes)}`,
+			);
 		}
 	}
 
@@ -1068,7 +1254,11 @@ function mapArea(area: RawEmmcArea): EmmcAreaInfo {
 	};
 }
 
-function emmcArgs(area: EmmcAreaInfo, action: string, bootPartition: number): Record<string, unknown> {
+function emmcArgs(
+	area: EmmcAreaInfo,
+	action: string,
+	bootPartition: number,
+): Record<string, unknown> {
 	return {
 		node: area.node,
 		cid: area.cid,
@@ -1115,7 +1305,7 @@ function compactError(message: string): string {
 }
 
 function looksLikeUsbReset(error: unknown, message: string): boolean {
-	if (error instanceof SkufsDeviceError && error.code === 'USB_ERROR') {
+	if (error instanceof UsbDeviceError && error.code === 'USB_ERROR') {
 		return true;
 	}
 	return /魔数不匹配|request_id 不匹配|LIBUSB|USB 写入失败|USB 读取失败|操作已取消/.test(
@@ -1145,7 +1335,10 @@ function createLiveThroughput(): (bytes: number) => number {
 		}
 		samples.push({ time: now, bytes });
 		const cutoff = now - 500;
-		while (anchorIndex + 1 < samples.length && samples[anchorIndex + 1].time <= cutoff) {
+		while (
+			anchorIndex + 1 < samples.length &&
+			samples[anchorIndex + 1].time <= cutoff
+		) {
 			anchorIndex++;
 		}
 		const anchor = samples[anchorIndex];
@@ -1184,11 +1377,11 @@ function buildPatternChunk(count: number): Buffer {
 }
 
 function isProtocolFailure(error: unknown): boolean {
-	return error instanceof SkufsDeviceError && error.code === 'PROTOCOL_ERROR';
+	return error instanceof UsbDeviceError && error.code === 'PROTOCOL_ERROR';
 }
 
 function isCancelled(error: unknown): boolean {
-	return error instanceof SkufsDeviceError && error.code === 'CANCELLED';
+	return error instanceof UsbDeviceError && error.code === 'CANCELLED';
 }
 
 async function hashFileSha256(filePath: string): Promise<string> {
@@ -1205,7 +1398,10 @@ function unwrapJson(value: unknown): unknown {
 		const text = current.trim();
 		if (
 			text.length < 2 ||
-			!((text.startsWith('{') && text.endsWith('}')) || (text.startsWith('[') && text.endsWith(']')))
+			!(
+				(text.startsWith('{') && text.endsWith('}')) ||
+				(text.startsWith('[') && text.endsWith(']'))
+			)
 		) {
 			break;
 		}
@@ -1241,8 +1437,15 @@ function normalizeRpmb(raw: unknown): EmmcRpmbInfo {
 	const counter = Number(record.counter ?? record.RPMB_COUNTER);
 	const result = record.result ?? record.RPMB_RESULT;
 	return {
-		status: String(record.status ?? record.RPMB_STATUS ?? (Number.isFinite(counter) ? 'ok' : 'unknown')),
+		status: String(
+			record.status ??
+				record.RPMB_STATUS ??
+				(Number.isFinite(counter) ? 'ok' : 'unknown'),
+		),
 		counter: Number.isFinite(counter) ? counter : undefined,
-		result: typeof result === 'string' || typeof result === 'number' ? result : undefined,
+		result:
+			typeof result === 'string' || typeof result === 'number'
+				? result
+				: undefined,
 	};
 }

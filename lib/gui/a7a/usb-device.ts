@@ -12,7 +12,7 @@ function getUsb(): UsbModule {
 	return loadedUsb;
 }
 
-export function hasSkufsDevicePresent(): boolean {
+export function hasUsbDevicePresent(): boolean {
 	try {
 		return (getUsb().getDeviceList() as unknown as DeviceLike[]).some(
 			(device) =>
@@ -42,6 +42,8 @@ const READ_QUEUE_DEPTH = 4;
 // cancelled read can drain its remainder and keep the next command aligned.
 const READ_SEGMENT_BYTES = 256 * 1024 * 1024;
 const STREAM_CANCEL_FRAME = Buffer.from([0xff, 0xff, 0xff, 0xff]);
+// Existing board handshake bytes are part of the wire contract.
+const FIRMWARE_SIGNATURE = Buffer.from('534b55465f4f50454e5f303036', 'hex');
 
 interface EndpointDescriptorLike {
 	bmAttributes: number;
@@ -77,7 +79,7 @@ interface DeviceLike {
 	interfaces: InterfaceLike[];
 }
 
-export class SkufsDeviceError extends Error {
+export class UsbDeviceError extends Error {
 	constructor(
 		message: string,
 		public readonly code:
@@ -89,7 +91,7 @@ export class SkufsDeviceError extends Error {
 			| 'CANCELLED',
 	) {
 		super(message);
-		this.name = 'SkufsDeviceError';
+		this.name = 'UsbDeviceError';
 	}
 }
 
@@ -99,7 +101,7 @@ export interface TransferSummary {
 	crc32: string;
 }
 
-export class SkufsDevice {
+export class UsbDevice {
 	private device?: DeviceLike;
 	private intf?: InterfaceLike;
 	private outEp?: EndpointLike;
@@ -127,8 +129,8 @@ export class SkufsDevice {
 				device.deviceDescriptor.idProduct === 0x0107,
 		);
 		if (candidates.length === 0) {
-			throw new SkufsDeviceError(
-				'未找到 SKUFS A7A USB3 设备。请确认设备已上电，并已安装官方 WinUSB 驱动。',
+			throw new UsbDeviceError(
+				'未找到 A7A USB3 设备。请确认设备已上电，并已安装官方 WinUSB 驱动。',
 				'DEVICE_NOT_FOUND',
 			);
 		}
@@ -174,9 +176,9 @@ export class SkufsDevice {
 								Buffer.alloc(0),
 								Buffer.alloc(0),
 							);
-							if (!product.toString('ascii').startsWith('SKUF_OPEN_006')) {
-								throw new SkufsDeviceError(
-									`设备返回未知固件标识：${product.toString('ascii')}`,
+							if (!product.subarray(0, FIRMWARE_SIGNATURE.length).equals(FIRMWARE_SIGNATURE)) {
+								throw new UsbDeviceError(
+									'设备固件协议不兼容',
 									'PROTOCOL_ERROR',
 								);
 							}
@@ -184,7 +186,7 @@ export class SkufsDevice {
 						} catch (error) {
 							if (
 								attempt === 0 &&
-								error instanceof SkufsDeviceError &&
+								error instanceof UsbDeviceError &&
 								(error.code === 'PROTOCOL_ERROR' || error.code === 'SESSION_ERROR')
 							) {
 								await this.drainInput();
@@ -223,21 +225,21 @@ export class SkufsDevice {
 			}
 		}
 		const recoverable =
-			lastError instanceof SkufsDeviceError &&
+			lastError instanceof UsbDeviceError &&
 			(lastError.code === 'SESSION_ERROR' ||
 				lastError.code === 'USB_ERROR' ||
 				lastError.code === 'PROTOCOL_ERROR');
 		if (allowReset && recoverable) {
 			await sleep(150);
 		}
-		if (allowReset && recoverable && (await resetSkufsUsbDevice())) {
+		if (allowReset && recoverable && (await resetProgrammerUsbDevice())) {
 			await sleep(1200);
 			await this.connectInternal(false);
 			return;
 		}
 		const detail = lastError instanceof Error ? lastError.message : String(lastError);
-		throw new SkufsDeviceError(
-			`无法打开 SKUFS USB3 接口：${detail}。若设备仍由 usbprint 占用，请点击“安装 WinUSB 驱动”。`,
+		throw new UsbDeviceError(
+			`无法打开 A7A USB3 接口：${detail}。若设备仍由 usbprint 占用，请点击“安装 WinUSB 驱动”。`,
 			'DEVICE_BUSY',
 		);
 	}
@@ -286,7 +288,7 @@ export class SkufsDevice {
 		return this.enqueue(async () => {
 			const payload = Buffer.from(JSON.stringify({ operation, arguments: args }), 'utf8');
 			if (payload.length === 0 || payload.length > MAX_CONTROL_PAYLOAD) {
-				throw new SkufsDeviceError('控制命令必须是 1 到 4096 字节的 JSON', 'PROTOCOL_ERROR');
+				throw new UsbDeviceError('控制命令必须是 1 到 4096 字节的 JSON', 'PROTOCOL_ERROR');
 			}
 			const response = await this.requestRaw(
 				CMD_EXEC,
@@ -299,7 +301,7 @@ export class SkufsDevice {
 			try {
 				return JSON.parse(response.toString('utf8')) as T;
 			} catch (error) {
-				throw new SkufsDeviceError(
+				throw new UsbDeviceError(
 					`固件控制响应不是有效 JSON：${error instanceof Error ? error.message : String(error)}`,
 					'PROTOCOL_ERROR',
 				);
@@ -486,7 +488,7 @@ export class SkufsDevice {
 				const count = Math.min(IO_CHUNK, length - completed);
 				const data = buildChunk(index, offset + completed, count);
 				if (data.length !== count) {
-					throw new SkufsDeviceError('测试数据生成长度不一致', 'PROTOCOL_ERROR');
+					throw new UsbDeviceError('测试数据生成长度不一致', 'PROTOCOL_ERROR');
 				}
 				await this.writeDataFrame(data);
 				hash.update(data);
@@ -545,11 +547,11 @@ export class SkufsDevice {
 			const response = await this.readResponseHeader(requestId);
 			const payload = await this.readPayload(response);
 			if (response.status !== 0) {
-				throw new SkufsDeviceError(payload.message || `TEST_PUSH 失败，状态 ${response.status}`, 'PROTOCOL_ERROR');
+				throw new UsbDeviceError(payload.message || `TEST_PUSH 失败，状态 ${response.status}`, 'PROTOCOL_ERROR');
 			}
 			const expected = createHash('sha256').update(data).digest();
 			if (!payload.data.equals(expected)) {
-				throw new SkufsDeviceError('TEST_PUSH SHA-256 不匹配', 'PROTOCOL_ERROR');
+				throw new UsbDeviceError('TEST_PUSH SHA-256 不匹配', 'PROTOCOL_ERROR');
 			}
 		});
 	}
@@ -577,7 +579,7 @@ export class SkufsDevice {
 		const header = await this.readResponseHeader(requestId);
 		const message = await this.readPayload(header);
 		if (header.status !== 0) {
-			throw new SkufsDeviceError(message.message || `命令失败，状态 ${header.status}`, 'PROTOCOL_ERROR');
+			throw new UsbDeviceError(message.message || `命令失败，状态 ${header.status}`, 'PROTOCOL_ERROR');
 		}
 		return message.data;
 	}
@@ -592,7 +594,7 @@ export class SkufsDevice {
 		payload: Buffer,
 	): Promise<void> {
 		if (name.length > 4096) {
-			throw new SkufsDeviceError('目标名称过长', 'PROTOCOL_ERROR');
+			throw new UsbDeviceError('目标名称过长', 'PROTOCOL_ERROR');
 		}
 		const header = Buffer.alloc(REQUEST_HEADER);
 		header.write(MAGIC_REQUEST, 0, 'ascii');
@@ -617,14 +619,14 @@ export class SkufsDevice {
 	}> {
 		const header = await this.readExact(RESPONSE_HEADER);
 		if (header.subarray(0, 4).toString('ascii') !== MAGIC_RESPONSE) {
-			throw new SkufsDeviceError('SKUFS 响应魔数不匹配', 'SESSION_ERROR');
+			throw new UsbDeviceError('USB 响应魔数不匹配', 'SESSION_ERROR');
 		}
 		const status = header.readInt32LE(4);
 		const responseId = header.readUInt32LE(8);
 		const dataLength = header.readBigUInt64LE(12);
 		const messageLength = header.readUInt32LE(20);
 		if (responseId !== (requestId >>> 0)) {
-			throw new SkufsDeviceError(
+			throw new UsbDeviceError(
 				`响应 request_id 不匹配：期望 ${requestId}，收到 ${responseId}`,
 				'SESSION_ERROR',
 			);
@@ -639,7 +641,7 @@ export class SkufsDevice {
 	}): Promise<{ message: string; data: Buffer }> {
 		const message = header.messageLength ? await this.readExact(header.messageLength) : Buffer.alloc(0);
 		if (header.dataLength > BigInt(64 * 1024 * 1024)) {
-			throw new SkufsDeviceError(`响应数据过大：${header.dataLength}`, 'PROTOCOL_ERROR');
+			throw new UsbDeviceError(`响应数据过大：${header.dataLength}`, 'PROTOCOL_ERROR');
 		}
 		const data = header.dataLength ? await this.readExact(Number(header.dataLength)) : Buffer.alloc(0);
 		return { message: message.toString('utf8'), data };
@@ -651,8 +653,8 @@ export class SkufsDevice {
 		messageLength: number;
 	}): Promise<never> {
 		const payload = await this.readPayload(header);
-		throw new SkufsDeviceError(
-			payload.message || `SKUFS 操作失败，状态 ${header.status}`,
+		throw new UsbDeviceError(
+			payload.message || `USB 操作失败，状态 ${header.status}`,
 			'PROTOCOL_ERROR',
 		);
 	}
@@ -664,20 +666,20 @@ export class SkufsDevice {
 	}): Promise<void> {
 		const payload = await this.readPayload(header);
 		if (header.status !== 0) {
-			throw new SkufsDeviceError(payload.message || `SKUFS 操作失败，状态 ${header.status}`, 'PROTOCOL_ERROR');
+			throw new UsbDeviceError(payload.message || `USB 操作失败，状态 ${header.status}`, 'PROTOCOL_ERROR');
 		}
 	}
 
 	private async writePacket(data: Buffer): Promise<void> {
 		const outEp = this.outEp;
 		if (!outEp) {
-			throw new SkufsDeviceError('USB Bulk OUT 端点未连接', 'USB_ERROR');
+			throw new UsbDeviceError('USB Bulk OUT 端点未连接', 'USB_ERROR');
 		}
 		if (data.length > 0 && data.length % this.outMaxPacket === 0 && outEp.transferWithZLP) {
 			await new Promise<void>((resolve, reject) => {
 				outEp.transferWithZLP!(data, (error) =>
 					error
-						? reject(new SkufsDeviceError(`USB 写入失败：${error.message}`, 'USB_ERROR'))
+						? reject(new UsbDeviceError(`USB 写入失败：${error.message}`, 'USB_ERROR'))
 						: resolve(),
 				);
 			});
@@ -686,7 +688,7 @@ export class SkufsDevice {
 		try {
 			await outEp.transferAsync(data);
 		} catch (error) {
-			throw new SkufsDeviceError(
+			throw new UsbDeviceError(
 				`USB 写入失败：${error instanceof Error ? error.message : String(error)}`,
 				'USB_ERROR',
 			);
@@ -706,12 +708,12 @@ export class SkufsDevice {
 		const response = await this.readResponseHeader(requestId);
 		const payload = await this.readPayload(response);
 		if (response.status !== 0) {
-			throw new SkufsDeviceError(
+			throw new UsbDeviceError(
 				payload.message || `取消失败，状态 ${response.status}`,
 				'PROTOCOL_ERROR',
 			);
 		}
-		throw new SkufsDeviceError('操作已取消', 'CANCELLED');
+		throw new UsbDeviceError('操作已取消', 'CANCELLED');
 	}
 
 	private async drainInput(): Promise<void> {
@@ -766,13 +768,13 @@ export class SkufsDevice {
 		const header = await this.readResponseHeader(requestId);
 		if (header.status !== 0) {
 			await this.consumeError(header);
-			throw new SkufsDeviceError(`读取失败，状态 ${header.status}`, 'PROTOCOL_ERROR');
+			throw new UsbDeviceError(`读取失败，状态 ${header.status}`, 'PROTOCOL_ERROR');
 		}
 		if (header.messageLength > 0) {
 			await this.readExact(header.messageLength);
 		}
 		if (header.dataLength !== BigInt(length)) {
-			throw new SkufsDeviceError(
+			throw new UsbDeviceError(
 				`读取长度不一致：请求 ${length}，设备声明 ${header.dataLength}`,
 				'PROTOCOL_ERROR',
 			);
@@ -786,7 +788,7 @@ export class SkufsDevice {
 	): Promise<void> {
 		const inEp = this.inEp;
 		if (!inEp) {
-			throw new SkufsDeviceError('USB Bulk IN 端点未连接', 'USB_ERROR');
+			throw new UsbDeviceError('USB Bulk IN 端点未连接', 'USB_ERROR');
 		}
 		type PendingRead = {
 			length: number;
@@ -818,21 +820,21 @@ export class SkufsDevice {
 			while (received < length) {
 				const item = pending.shift();
 				if (!item) {
-					throw new SkufsDeviceError('USB 读取队列异常', 'PROTOCOL_ERROR');
+					throw new UsbDeviceError('USB 读取队列异常', 'PROTOCOL_ERROR');
 				}
 				const result = await item.promise;
 				if (result.error) {
-					throw new SkufsDeviceError(
+					throw new UsbDeviceError(
 						`USB 读取失败：${errorMessage(result.error)}`,
 						'USB_ERROR',
 					);
 				}
 				const chunk = result.chunk;
 				if (!chunk || chunk.length === 0) {
-					throw new SkufsDeviceError('USB 读取返回 0 字节，设备可能已断开', 'USB_ERROR');
+					throw new UsbDeviceError('USB 读取返回 0 字节，设备可能已断开', 'USB_ERROR');
 				}
 				if (chunk.length !== item.length) {
-					throw new SkufsDeviceError(
+					throw new UsbDeviceError(
 						`USB 读取包长度不一致：期望 ${item.length}，收到 ${chunk.length}`,
 						'PROTOCOL_ERROR',
 					);
@@ -853,17 +855,17 @@ export class SkufsDevice {
 			}
 		}
 		if (cancelled) {
-			throw new SkufsDeviceError('操作已取消', 'CANCELLED');
+			throw new UsbDeviceError('操作已取消', 'CANCELLED');
 		}
 	}
 
 	private async readExact(length: number): Promise<Buffer> {
 		if (length < 0 || length > 64 * 1024 * 1024) {
-			throw new SkufsDeviceError('非法读取长度', 'PROTOCOL_ERROR');
+			throw new UsbDeviceError('非法读取长度', 'PROTOCOL_ERROR');
 		}
 		const inEp = this.inEp;
 		if (!inEp) {
-			throw new SkufsDeviceError('USB Bulk IN 端点未连接', 'USB_ERROR');
+			throw new UsbDeviceError('USB Bulk IN 端点未连接', 'USB_ERROR');
 		}
 		const chunks: Buffer[] = [];
 		let remaining = length;
@@ -872,13 +874,13 @@ export class SkufsDevice {
 			try {
 				chunk = await inEp.transferAsync(remaining);
 			} catch (error) {
-				throw new SkufsDeviceError(
+				throw new UsbDeviceError(
 					`USB 读取失败：${error instanceof Error ? error.message : String(error)}`,
 					'USB_ERROR',
 				);
 			}
 			if (!chunk || chunk.length === 0) {
-				throw new SkufsDeviceError('USB 读取返回 0 字节，设备可能已断开', 'USB_ERROR');
+				throw new UsbDeviceError('USB 读取返回 0 字节，设备可能已断开', 'USB_ERROR');
 			}
 			chunks.push(chunk);
 			remaining -= chunk.length;
@@ -888,12 +890,12 @@ export class SkufsDevice {
 
 	private throwIfCancelled(): void {
 		if (this.cancelRequested) {
-			throw new SkufsDeviceError('操作已取消', 'CANCELLED');
+			throw new UsbDeviceError('操作已取消', 'CANCELLED');
 		}
 	}
 }
 
-async function resetSkufsUsbDevice(): Promise<boolean> {
+async function resetProgrammerUsbDevice(): Promise<boolean> {
 	const candidates = (getUsb().getDeviceList() as unknown as DeviceLike[]).filter(
 		(device) =>
 			device.deviceDescriptor.idVendor === 0x1d6b &&

@@ -11,7 +11,7 @@ import {
 } from 'electron';
 import type { PickedImage } from './api';
 import { A7aService, type FormatMode } from './service';
-import { hasSkufsDevicePresent } from './skufs-device';
+import { hasUsbDevicePresent } from './usb-device';
 
 declare const MAIN_WINDOW_WEBPACK_ENTRY: string;
 declare const MAIN_WINDOW_PRELOAD_WEBPACK_ENTRY: string;
@@ -36,13 +36,13 @@ const service = new A7aService((state) => {
 	}
 });
 
-function hasSkufsDevice(): boolean {
-	return hasSkufsDevicePresent();
+function hasUsbDevice(): boolean {
+	return hasUsbDevicePresent();
 }
 
 function overlayColors(): { color: string; symbolColor: string } {
 	return nativeTheme.shouldUseDarkColors
-		? { color: '#121417', symbolColor: '#f5f5f7' }
+		? { color: '#111316', symbolColor: '#f4f5f7' }
 		: { color: '#f5f5f7', symbolColor: '#1d1d1f' };
 }
 
@@ -58,11 +58,12 @@ function createWindow(): BrowserWindow {
 		autoHideMenuBar: true,
 		backgroundColor: overlay.color,
 		title: 'A7A Programmer',
+		icon: app.isPackaged
+			? path.join(process.resourcesPath, 'a7a-icon.png')
+			: path.join(app.getAppPath(), 'assets/a7a/icon.png'),
 		titleBarStyle: process.platform === 'win32' ? 'hidden' : 'default',
 		titleBarOverlay:
-			process.platform === 'win32'
-				? { ...overlay, height: 42 }
-				: undefined,
+			process.platform === 'win32' ? { ...overlay, height: 42 } : undefined,
 		webPreferences: {
 			preload: MAIN_WINDOW_PRELOAD_WEBPACK_ENTRY,
 			contextIsolation: true,
@@ -140,7 +141,10 @@ function installDriver(): Promise<{ ok: boolean; message: string }> {
 		: path.join(app.getAppPath(), 'driver');
 	const scriptPath = path.join(driverDir, 'install-driver.ps1');
 	if (!existsSync(scriptPath)) {
-		return Promise.resolve({ ok: false, message: `未找到驱动安装脚本：${scriptPath}` });
+		return Promise.resolve({
+			ok: false,
+			message: `未找到驱动安装脚本：${scriptPath}`,
+		});
 	}
 	const escapedPath = scriptPath.replace(/'/g, "''");
 	const command = [
@@ -155,7 +159,11 @@ function installDriver(): Promise<{ ok: boolean; message: string }> {
 			{ windowsHide: true },
 			(error, _stdout, stderr) => {
 				if (error) {
-					const detail = String(stderr || error.message).trim().split(/\r?\n/).slice(-2).join(' ');
+					const detail = String(stderr || error.message)
+						.trim()
+						.split(/\r?\n/)
+						.slice(-2)
+						.join(' ');
 					resolve({
 						ok: false,
 						message:
@@ -175,7 +183,9 @@ function installDriver(): Promise<{ ok: boolean; message: string }> {
 	});
 }
 
-async function inspectImageFile(filePath: unknown): Promise<PickedImage | null> {
+async function inspectImageFile(
+	filePath: unknown,
+): Promise<PickedImage | null> {
 	const file = assertNonEmptyString(filePath, '镜像路径');
 	try {
 		const stat = await fs.stat(file);
@@ -189,6 +199,42 @@ async function inspectImageFile(filePath: unknown): Promise<PickedImage | null> 
 }
 
 function registerIpc(): void {
+	ipcMain.handle('a7a:preview-file', (_event, volumeId, filePath) =>
+		service.previewFile(
+			assertNonEmptyString(volumeId, '分区'),
+			assertNonEmptyString(filePath, '文件路径'),
+		),
+	);
+	ipcMain.handle('a7a:list-files', (_event, volumeId, filePath) =>
+		service.listFiles(
+			assertNonEmptyString(volumeId, '分区'),
+			assertNonEmptyString(filePath, '文件路径'),
+		),
+	);
+	ipcMain.handle('a7a:export-file', async (_event, volumeId, filePath) => {
+		const window = requireWindow();
+		if (!window) {
+			return false;
+		}
+		const id = assertNonEmptyString(volumeId, '分区');
+		const remotePath = assertNonEmptyString(filePath, '文件路径');
+		const safeName =
+			path.posix
+				.basename(remotePath)
+				.replace(/[<>:"/\\|?*\x00-\x1f]/g, '_')
+				.replace(/[. ]+$/, '') || 'export.bin';
+		const result = await dialog.showSaveDialog(window, {
+			title: '导出分区文件',
+			defaultPath: safeName,
+		});
+		if (result.canceled || !result.filePath) {
+			return false;
+		}
+		const destination = result.filePath;
+		await service.exportFile(id, remotePath, destination);
+		shell.showItemInFolder(destination);
+		return true;
+	});
 	ipcMain.handle('a7a:get-state', () => service.getState());
 	ipcMain.handle('a7a:refresh', () => service.refresh());
 	ipcMain.handle('a7a:rescan-emmc', () => service.rescanEmmc());
@@ -197,12 +243,14 @@ function registerIpc(): void {
 	ipcMain.handle('a7a:clear-logs', () => service.clearLogs());
 	ipcMain.handle('a7a:disconnect', () => service.disconnect());
 
-	ipcMain.handle('a7a:read-image', (_event, offsetSector, lengthMiB, filePath) =>
-		service.readImage(
-			assertNonNegativeInteger(offsetSector, '起始扇区'),
-			assertNonNegativeInteger(lengthMiB, '读取长度'),
-			assertNonEmptyString(filePath, '保存路径'),
-		),
+	ipcMain.handle(
+		'a7a:read-image',
+		(_event, offsetSector, lengthMiB, filePath) =>
+			service.readImage(
+				assertNonNegativeInteger(offsetSector, '起始扇区'),
+				assertNonNegativeInteger(lengthMiB, '读取长度'),
+				assertNonEmptyString(filePath, '保存路径'),
+			),
 	);
 
 	ipcMain.handle('a7a:write-image', async (_event, offsetSector, filePath) => {
@@ -242,14 +290,20 @@ function registerIpc(): void {
 		}
 		const formatMode = mode as FormatMode;
 		const state = service.getState();
-		const model = state.emmc?.area.model || state.emmc?.cid.productName || 'eMMC';
+		const model =
+			state.emmc?.area.model || state.emmc?.cid.productName || 'eMMC';
 		const title =
 			formatMode === 'fat32'
 				? '格式化为 FAT32'
 				: formatMode === 'zero'
 					? '全盘清零'
 					: '快速擦除';
-		const action = formatMode === 'fat32' ? '格式化' : formatMode === 'zero' ? '清零' : '擦除';
+		const action =
+			formatMode === 'fat32'
+				? '格式化'
+				: formatMode === 'zero'
+					? '清零'
+					: '擦除';
 		const accepted = await confirmDestructive(
 			title,
 			`${action} ${model} 的整个 USER 区？`,
@@ -261,19 +315,23 @@ function registerIpc(): void {
 		return accepted ? service.formatEmmc(formatMode) : service.getState();
 	});
 
-	ipcMain.handle('a7a:run-speed-test', (_event, offsetSector, sizeMiB, cleanup) => {
-		const offset = assertNonNegativeInteger(offsetSector, '起始扇区');
-		const size = assertNonNegativeInteger(sizeMiB, '测试大小');
-		if (size <= 0) {
-			throw new Error('测试大小必须大于 0 MiB');
-		}
-		return service.runSpeedTest(offset, size, Boolean(cleanup));
-	});
+	ipcMain.handle(
+		'a7a:run-speed-test',
+		(_event, offsetSector, sizeMiB, cleanup) => {
+			const offset = assertNonNegativeInteger(offsetSector, '起始扇区');
+			const size = assertNonNegativeInteger(sizeMiB, '测试大小');
+			if (size <= 0) {
+				throw new Error('测试大小必须大于 0 MiB');
+			}
+			return service.runSpeedTest(offset, size, Boolean(cleanup));
+		},
+	);
 
 	ipcMain.handle('a7a:burn-image', async (_event, filePath, verify) => {
 		const file = assertNonEmptyString(filePath, '镜像路径');
 		const state = service.getState();
-		const model = state.emmc?.area.model || state.emmc?.cid.productName || 'eMMC';
+		const model =
+			state.emmc?.area.model || state.emmc?.cid.productName || 'eMMC';
 		const image = await inspectImageFile(file);
 		const sizeLabel = image ? `${formatMegabytes(image.size)} · ` : '';
 		const accepted = await confirmDestructive(
@@ -282,7 +340,9 @@ function registerIpc(): void {
 			`${sizeLabel}${file}\n\n将从 LBA 0 开始覆盖整个 USER 区现有数据，此操作无法撤销。`,
 			'开始烧录',
 		);
-		return accepted ? service.burnImage(file, Boolean(verify)) : service.getState();
+		return accepted
+			? service.burnImage(file, Boolean(verify))
+			: service.getState();
 	});
 
 	ipcMain.handle('a7a:pick-open-image', async () => {
@@ -304,7 +364,9 @@ function registerIpc(): void {
 		return inspectImageFile(result.filePaths[0]);
 	});
 
-	ipcMain.handle('a7a:inspect-image', (_event, filePath) => inspectImageFile(filePath));
+	ipcMain.handle('a7a:inspect-image', (_event, filePath) =>
+		inspectImageFile(filePath),
+	);
 
 	ipcMain.handle('a7a:pick-save-image', async (_event, defaultName) => {
 		const window = requireWindow();
@@ -313,7 +375,10 @@ function registerIpc(): void {
 		}
 		const result = await dialog.showSaveDialog(window, {
 			title: '保存读取结果',
-			defaultPath: typeof defaultName === 'string' && defaultName ? defaultName : 'emmc.img',
+			defaultPath:
+				typeof defaultName === 'string' && defaultName
+					? defaultName
+					: 'emmc.img',
 			filters: [
 				{ name: '磁盘镜像', extensions: ['img'] },
 				{ name: '所有文件', extensions: ['*'] },
@@ -343,9 +408,9 @@ function startPresenceMonitor(): void {
 	if (presenceTimer) {
 		clearInterval(presenceTimer);
 	}
-	lastPresent = hasSkufsDevice();
+	lastPresent = hasUsbDevice();
 	presenceTimer = setInterval(async () => {
-		const present = hasSkufsDevice();
+		const present = hasUsbDevice();
 		if (present === lastPresent) {
 			return;
 		}

@@ -1,5 +1,7 @@
 import * as React from 'react';
 import type { PickedImage } from './api';
+import { createEmptyState } from './state';
+import { PartitionBrowser } from './PartitionBrowser';
 import type {
 	A7aLogEntry,
 	A7aState,
@@ -10,14 +12,8 @@ import type { BusDiagnosis as BusDiagnosisInfo } from './bus-diagnosis';
 
 const { useEffect, useMemo, useRef, useState } = React;
 
-type Page =
-	| 'overview'
-	| 'speed'
-	| 'format'
-	| 'burn'
-	| 'images'
-	| 'partitions'
-	| 'registers';
+type Page = 'overview' | 'operations' | 'partitions' | 'settings';
+type Operation = 'speed' | 'format' | 'burn' | 'images';
 type IconName =
 	| 'chip'
 	| 'overview'
@@ -46,18 +42,21 @@ const MIB = 1024 * 1024;
 
 const NAV_ITEMS: Array<{ id: Page; label: string; icon: IconName }> = [
 	{ id: 'overview', label: '检测', icon: 'overview' },
+	{ id: 'operations', label: '作业', icon: 'tools' },
+	{ id: 'partitions', label: '分区', icon: 'partition' },
+	{ id: 'settings', label: '设置', icon: 'sliders' },
+];
+const OPERATIONS: Array<{ id: Operation; label: string; icon: IconName }> = [
 	{ id: 'speed', label: '测速', icon: 'speed' },
 	{ id: 'format', label: '格式化', icon: 'format' },
 	{ id: 'burn', label: '烧录', icon: 'burn' },
-	{ id: 'images', label: '工具', icon: 'tools' },
-	{ id: 'partitions', label: '分区', icon: 'partition' },
-	{ id: 'registers', label: '寄存器', icon: 'sliders' },
+	{ id: 'images', label: '区间读写', icon: 'image' },
 ];
 
 export function App() {
-	const [state, setState] = useState<A7aState | null>(null);
+	const [state, setState] = useState<A7aState>(createEmptyState);
 	const [page, setPage] = useState<Page>('overview');
-	const [initializing, setInitializing] = useState(true);
+	const [operation, setOperation] = useState<Operation>('speed');
 	const [selectedImage, setSelectedImage] = useState<PickedImage | null>(null);
 	const [offsetSector, setOffsetSector] = useState('0');
 	const [lengthMiB, setLengthMiB] = useState('16');
@@ -88,26 +87,14 @@ export function App() {
 					setState(snapshot);
 				}
 			})
-			.catch(() => undefined)
-			.finally(() => {
-				if (active) {
-					setInitializing(false);
-				}
-			});
+			.catch(() => undefined);
 		return () => {
 			active = false;
 			unsubscribe();
 		};
 	}, []);
 
-	useEffect(() => {
-		if (state && !state.emmc && page !== 'overview') {
-			setPage('overview');
-		}
-	}, [state, page]);
-
-	const emmc = state?.emmc ?? null;
-	const hostConnected = Boolean(state?.connected);
+	const emmc = state.emmc;
 
 	const refresh = async () => {
 		setDriverMessage('');
@@ -157,7 +144,9 @@ export function App() {
 		if (!filePath) {
 			return;
 		}
-		setState(await window.a7a.readImage(values.offset, values.length, filePath));
+		setState(
+			await window.a7a.readImage(values.offset, values.length, filePath),
+		);
 	};
 
 	const writeImage = async () => {
@@ -202,7 +191,11 @@ export function App() {
 		setState(await window.a7a.formatEmmc(mode));
 	};
 
-	const runSpeedTest = async (offset: number, sizeMiB: number, cleanup: boolean) => {
+	const runSpeedTest = async (
+		offset: number,
+		sizeMiB: number,
+		cleanup: boolean,
+	) => {
 		setState(await window.a7a.runSpeedTest(offset, sizeMiB, cleanup));
 	};
 
@@ -235,8 +228,6 @@ export function App() {
 		setDriverInstalling(false);
 	};
 
-	const firmwareLabel = state?.backend || 'SKUFS 006';
-
 	return (
 		<div className="app-shell">
 			<header className="titlebar">
@@ -247,9 +238,7 @@ export function App() {
 					<span>A7A Programmer</span>
 				</div>
 				<div className="titlebar-meta">
-					{state?.connected
-						? `${firmwareLabel} · USB3`
-						: firmwareLabel}
+					{state.connected ? 'USB3 已连接' : 'USB3 未连接'}
 				</div>
 			</header>
 
@@ -257,13 +246,11 @@ export function App() {
 				<aside className="sidebar">
 					<nav className="nav" aria-label="主导航">
 						{NAV_ITEMS.map((item) => {
-							const disabled = item.id !== 'overview' && !emmc;
 							return (
 								<button
 									key={item.id}
 									type="button"
 									className={`nav-item ${page === item.id ? 'selected' : ''}`}
-									disabled={disabled}
 									aria-current={page === item.id ? 'page' : undefined}
 									onClick={() => setPage(item.id)}
 								>
@@ -277,114 +264,164 @@ export function App() {
 					<ConnectionCard
 						state={state}
 						onDisconnect={disconnect}
+						onConnect={refresh}
 					/>
 				</aside>
 
-				{initializing && !state?.busy ? (
-					<ConnectingView label="正在连接 A7A…" />
-				) : state && hostConnected ? (
-					<div className="workspace">
-						<div className="page-column">
-							{emmc ? (
-								<DeviceSummary
-									state={state}
-									emmc={emmc}
-									onRescan={rescan}
-									onDiagnose={diagnose}
-								/>
-							) : (
-								<EmptyDeviceSummary
-									state={state}
-									onRescan={rescan}
-									onDiagnose={diagnose}
-								/>
-							)}
-							{state.error ? <ErrorBanner message={state.error} /> : null}
-							<div className="page-scroll">
-								{!emmc ? (
+				<div className="workspace">
+					<div className="page-column">
+						{emmc ? (
+							<DeviceSummary
+								state={state}
+								emmc={emmc}
+								onRescan={rescan}
+								onDiagnose={diagnose}
+							/>
+						) : (
+							<EmptyDeviceSummary
+								state={state}
+								onRescan={rescan}
+								onDiagnose={diagnose}
+							/>
+						)}
+						{state.error ? <ErrorBanner message={state.error} /> : null}
+						<div className="page-scroll">
+							{page === 'overview' ? (
+								emmc ? (
+									<OverviewPage state={state} emmc={emmc} />
+								) : (
 									<EmptyOverviewPage
 										state={state}
 										onRescan={rescan}
 										onDiagnose={diagnose}
 										onCancel={cancel}
 									/>
-								) : page === 'overview' ? (
-									<OverviewPage state={state} emmc={emmc} />
-								) : null}
-								{emmc && page === 'speed' ? (
-									<SpeedTestPage
-										state={state}
-										emmc={emmc}
-										onRun={runSpeedTest}
-										onCancel={cancel}
-									/>
-								) : null}
-								{emmc && page === 'format' ? (
-									<FormatPage
-										state={state}
-										emmc={emmc}
-										onFormat={formatEmmc}
-										onCancel={cancel}
-									/>
-								) : null}
-								{emmc && page === 'burn' ? (
-									<BurnPage
-										state={state}
-										emmc={emmc}
-										selectedImage={selectedImage}
-										verify={burnVerify}
-										onVerifyChange={setBurnVerify}
-										onChooseImage={chooseImage}
-										onDroppedFile={acceptDroppedImage}
-										onBurn={burnImage}
-										onCancel={cancel}
-									/>
-								) : null}
-								{emmc && page === 'partitions' ? <PartitionsPage emmc={emmc} /> : null}
-								{emmc && page === 'images' ? (
-									<ImagesPage
-										state={state}
-										selectedImage={selectedImage}
-										offsetSector={offsetSector}
-										lengthMiB={lengthMiB}
-										formError={formError}
-										onChooseImage={chooseImage}
-										onOffsetChange={(value) => {
-											setOffsetSector(value);
-											setFormError('');
+								)
+							) : null}
+							{page === 'operations' ? (
+								<div className="section-stack">
+									<div
+										className="operation-tabs"
+										role="tablist"
+										aria-label="作业类型"
+										onKeyDown={(event) => {
+											const index = OPERATIONS.findIndex(
+												(item) => item.id === operation,
+											);
+											const next =
+												event.key === 'ArrowRight'
+													? (index + 1) % OPERATIONS.length
+													: event.key === 'ArrowLeft'
+														? (index + OPERATIONS.length - 1) %
+															OPERATIONS.length
+														: event.key === 'Home'
+															? 0
+															: event.key === 'End'
+																? OPERATIONS.length - 1
+																: -1;
+											if (next >= 0) {
+												event.preventDefault();
+												setOperation(OPERATIONS[next].id);
+												document
+													.getElementById(`tab-${OPERATIONS[next].id}`)
+													?.focus();
+											}
 										}}
-										onLengthChange={(value) => {
-											setLengthMiB(value);
-											setFormError('');
-										}}
-										onRead={readImage}
-										onWrite={writeImage}
-										onVerify={verifyImage}
-										onErase={eraseRange}
-										onCancel={cancel}
-									/>
-								) : null}
-								{emmc && page === 'registers' ? <RegistersPage emmc={emmc} /> : null}
-							</div>
+									>
+										{OPERATIONS.map((item) => (
+											<button
+												key={item.id}
+												id={`tab-${item.id}`}
+												type="button"
+												role="tab"
+												aria-selected={operation === item.id}
+												aria-controls={`panel-${item.id}`}
+												tabIndex={operation === item.id ? 0 : -1}
+												className={operation === item.id ? 'selected' : ''}
+												onClick={() => setOperation(item.id)}
+											>
+												<Icon name={item.icon} size={16} />
+												{item.label}
+											</button>
+										))}
+									</div>
+									<fieldset
+										className="operation-content"
+										disabled={!emmc}
+										role="tabpanel"
+										id={`panel-${operation}`}
+										aria-labelledby={`tab-${operation}`}
+									>
+										{operation === 'speed' ? (
+											<SpeedTestPage
+												state={state}
+												emmc={emmc}
+												onRun={runSpeedTest}
+												onCancel={cancel}
+											/>
+										) : null}
+										{operation === 'format' ? (
+											<FormatPage
+												state={state}
+												emmc={emmc}
+												onFormat={formatEmmc}
+												onCancel={cancel}
+											/>
+										) : null}
+										{operation === 'burn' ? (
+											<BurnPage
+												state={state}
+												emmc={emmc}
+												selectedImage={selectedImage}
+												verify={burnVerify}
+												onVerifyChange={setBurnVerify}
+												onChooseImage={chooseImage}
+												onDroppedFile={acceptDroppedImage}
+												onBurn={burnImage}
+												onCancel={cancel}
+											/>
+										) : null}
+										{operation === 'images' ? (
+											<ImagesPage
+												state={state}
+												selectedImage={selectedImage}
+												offsetSector={offsetSector}
+												lengthMiB={lengthMiB}
+												formError={formError}
+												onChooseImage={chooseImage}
+												onOffsetChange={(value) => {
+													setOffsetSector(value);
+													setFormError('');
+												}}
+												onLengthChange={(value) => {
+													setLengthMiB(value);
+													setFormError('');
+												}}
+												onRead={readImage}
+												onWrite={writeImage}
+												onVerify={verifyImage}
+												onErase={eraseRange}
+												onCancel={cancel}
+											/>
+										) : null}
+									</fieldset>
+								</div>
+							) : null}
+							{page === 'partitions' ? (
+								<PartitionBrowser state={state} />
+							) : null}
+							{page === 'settings' ? (
+								<SettingsPage
+									state={state}
+									onInstallDriver={installDriver}
+									driverInstalling={driverInstalling}
+									driverMessage={driverMessage}
+								/>
+							) : null}
 						</div>
-						<ActivityPanel state={state} onClear={clearLogs} />
 					</div>
-				) : state?.busy ? (
-					<ConnectingView
-						label={state.progress?.label || '正在读取设备…'}
-						progress={state.progress}
-						onCancel={cancel}
-					/>
-				) : (
-					<DisconnectedView
-						state={state}
-						onRefresh={refresh}
-						onInstallDriver={installDriver}
-						driverInstalling={driverInstalling}
-						driverMessage={driverMessage}
-						onRescan={rescan}
-					/>
-				)}
+					<ActivityPanel state={state} onClear={clearLogs} />
+				</div>
 			</div>
 		</div>
 	);
@@ -393,38 +430,29 @@ export function App() {
 function ConnectionCard({
 	state,
 	onDisconnect,
+	onConnect,
 }: {
-	state: A7aState | null;
+	state: A7aState;
 	onDisconnect: () => void;
+	onConnect: () => void;
 }) {
-	const connected = Boolean(state?.connected);
-	const model = state?.emmc?.area.model || state?.emmc?.cid.productName || '';
 	return (
-		<div className={`connection-card ${connected ? 'connected' : ''}`}>
+		<button
+			type="button"
+			className={`connection-card ${state.connected ? 'connected' : ''}`}
+			onClick={state.connected ? onDisconnect : onConnect}
+			disabled={state.busy}
+			title={state.connected ? '断开 A7A' : '连接 A7A'}
+		>
 			<div className="connection-main">
 				<span className="connection-dot" aria-hidden="true" />
 				<div className="connection-copy">
-					<strong>{connected ? (model || '无芯片') : '未连接'}</strong>
-					<span>
-						{connected
-							? `${state?.firmware?.firmware ? `SKUFS ${state.firmware.firmware}` : 'SKUFS'} · USB3`
-							: 'A7A USB3'}
-					</span>
+					<strong>{state.connected ? 'A7A 已连接' : '连接设备'}</strong>
+					<span>USB3 Bulk</span>
 				</div>
 			</div>
-			{connected ? (
-				<button
-					type="button"
-					className="icon-button subtle"
-					title="断开连接"
-					aria-label="断开连接"
-					onClick={onDisconnect}
-					disabled={state?.busy}
-				>
-					<Icon name="disconnect" size={15} />
-				</button>
-			) : null}
-		</div>
+			<Icon name={state.connected ? 'disconnect' : 'plug'} size={16} />
+		</button>
 	);
 }
 
@@ -440,7 +468,8 @@ function DeviceSummary({
 	onDiagnose: () => void;
 }) {
 	const ext = emmc.extCsd;
-	const fallback = state.busDiagnosis?.status === 'fallback' ? state.busDiagnosis : null;
+	const fallback =
+		state.busDiagnosis?.status === 'fallback' ? state.busDiagnosis : null;
 	const model = emmc.area.model || emmc.cid.productName || 'eMMC';
 	return (
 		<section className="device-summary" aria-label="当前设备">
@@ -469,7 +498,11 @@ function DeviceSummary({
 				/>
 				<SummaryMetric
 					label="寿命"
-					value={ext ? `A ${lifeDisplay(ext.lifeA)} / B ${lifeDisplay(ext.lifeB)}` : '—'}
+					value={
+						ext
+							? `A ${lifeDisplay(ext.lifeA)} / B ${lifeDisplay(ext.lifeB)}`
+							: '—'
+					}
 				/>
 			</div>
 			<div className="device-actions">
@@ -507,16 +540,17 @@ function EmptyDeviceSummary({
 	onDiagnose: () => void;
 }) {
 	return (
-		<section className="device-summary empty-device" aria-label="当前未检测到芯片">
+		<section
+			className="device-summary empty-device"
+			aria-label="当前未检测到芯片"
+		>
 			<div className="device-identity">
 				<div className="chip-icon empty" aria-hidden="true">
 					<Icon name="chip" size={24} />
 				</div>
 				<div className="device-title">
-					<strong>未检测到 eMMC</strong>
-					<span>
-						{state.firmware?.firmware ? `SKUFS ${state.firmware.firmware}` : 'SKUFS'} · USB3 已连接
-					</span>
+					<strong>{state.connected ? '未检测到 eMMC' : '—'}</strong>
+					<span>{state.connected ? 'USB3 已连接' : 'USB3 未连接'}</span>
 				</div>
 			</div>
 			<div className="summary-metrics">
@@ -525,7 +559,12 @@ function EmptyDeviceSummary({
 				<SummaryMetric label="寿命" value="—" />
 			</div>
 			<div className="device-actions">
-				<button type="button" className="btn secondary compact" onClick={onRescan} disabled={state.busy}>
+				<button
+					type="button"
+					className="btn secondary compact"
+					onClick={onRescan}
+					disabled={state.busy || !state.connected}
+				>
 					<Icon name="refresh" size={15} className={state.busy ? 'spin' : ''} />
 					<span>重新扫描</span>
 				</button>
@@ -533,7 +572,7 @@ function EmptyDeviceSummary({
 					type="button"
 					className="btn secondary compact"
 					onClick={onDiagnose}
-					disabled={state.busy}
+					disabled={state.busy || !state.connected}
 					title="尝试 1-bit 降级诊断，可能触发 USB3 短暂重置"
 				>
 					<Icon name="alert" size={15} />
@@ -599,7 +638,11 @@ function BusDiagnosisCard({ diagnosis }: { diagnosis: BusDiagnosisInfo }) {
 							title={attempt.error ?? ''}
 						>
 							{attempt.width}-bit · {formatClockHz(attempt.hz)} ·{' '}
-							{attempt.discovered ? '成功' : attempt.usbReset ? 'USB 重置' : '失败'}
+							{attempt.discovered
+								? '成功'
+								: attempt.usbReset
+									? 'USB 重置'
+									: '失败'}
 						</span>
 					))}
 				</div>
@@ -627,12 +670,11 @@ function EmptyOverviewPage({
 					<div className="identity-card-head">
 						<div>
 							<div className="eyebrow">eMMC</div>
-							<h2>未检测到芯片</h2>
-							<p>A7A USB3 通信正常，等待检测 eMMC</p>
+							<h2>—</h2>
+							<p>{state.connected ? '未检测到芯片' : '未连接设备'}</p>
 						</div>
 						<span className="status-tag neutral">
-							<span className="status-dot" />
-							空
+							<span className="status-dot" />空
 						</span>
 					</div>
 					<dl className="data-grid">
@@ -652,8 +694,8 @@ function EmptyOverviewPage({
 						<strong>—</strong>
 						<span>—</span>
 					</div>
-					<LifeMeter label="寿命类型 A" used={0} />
-					<LifeMeter label="寿命类型 B" used={0} />
+					<LifeMeter label="寿命类型 A" used={null} />
+					<LifeMeter label="寿命类型 B" used={null} />
 					<div className="inline-stats">
 						<div>
 							<span>RPMB</span>
@@ -682,17 +724,6 @@ function EmptyOverviewPage({
 				</section>
 
 				<section className="card">
-					<h3>固件</h3>
-					<dl className="stack-list">
-						<DataItem label="固件系列" value={state.firmware?.firmware ? `SKUFS ${state.firmware.firmware}` : 'SKUFS'} />
-						<DataItem label="协议版本" value={String(state.firmware?.protocol ?? '—')} />
-						<DataItem label="维护版本" value={String(state.firmwareStatus?.revision ?? '—')} />
-						<DataItem label="阶段" value={String(state.firmwareStatus?.phase ?? '—')} />
-						<DataItem label="启动 ID" value={shortHex(String(state.firmwareStatus?.boot ?? state.firmware?.boot ?? ''), 18)} mono />
-					</dl>
-				</section>
-
-				<section className="card">
 					<h3>存储区域</h3>
 					<div className="area-row empty-row">
 						<span className="area-label">—</span>
@@ -706,143 +737,195 @@ function EmptyOverviewPage({
 			<OperationProgress
 				state={state}
 				onCancel={onCancel}
-				idleLeft="未检测到 eMMC"
-				idleRight="A7A USB3 已连接"
+				idleLeft={state.connected ? '未检测到 eMMC' : '—'}
+				idleRight={state.connected ? 'USB3 已连接' : 'USB3 未连接'}
 			/>
 		</div>
 	);
 }
 
-function OverviewPage({ state, emmc }: { state: A7aState; emmc: EmmcSnapshot }) {
+function OverviewPage({
+	state,
+	emmc,
+}: {
+	state: A7aState;
+	emmc: EmmcSnapshot;
+}) {
 	const ext = emmc.extCsd;
-	const fallback = state.busDiagnosis?.status === 'fallback' ? state.busDiagnosis : null;
+	const fallback =
+		state.busDiagnosis?.status === 'fallback' ? state.busDiagnosis : null;
 	const fields = ext?.fields ?? [];
 	const fieldValue = (key: string): string =>
 		fields.find((item) => item.key === key)?.display ?? '—';
-	const risk = !ext || ext.preEol === 0 ? 'neutral' : ext.preEol >= 3 ? 'critical' : ext.preEol === 2 ? 'warning' : 'good';
+	const risk =
+		!ext || ext.preEol === 0
+			? 'neutral'
+			: ext.preEol >= 3
+				? 'critical'
+				: ext.preEol === 2
+					? 'warning'
+					: 'good';
 	const healthLabel =
-		ext?.preEol === 1 ? '正常' : ext?.preEol === 2 ? '预警' : ext?.preEol === 3 ? '紧急' : '未报告';
+		ext?.preEol === 1
+			? '正常'
+			: ext?.preEol === 2
+				? '预警'
+				: ext?.preEol === 3
+					? '紧急'
+					: '未报告';
 	return (
 		<div className="section-stack">
 			{state.busDiagnosis && state.busDiagnosis.status !== 'healthy' ? (
 				<BusDiagnosisCard diagnosis={state.busDiagnosis} />
 			) : null}
 			<div className="overview-grid">
-			<section className="card identity-card">
-				<div className="identity-card-head">
-					<div>
-						<div className="eyebrow">eMMC</div>
-						<h2>{emmc.area.model || emmc.cid.productName}</h2>
-						<p>
-							{emmc.cid.manufacturer} · {ext ? ext.mmcVersion : 'EXT_CSD 未就绪'}
-						</p>
+				<section className="card identity-card">
+					<div className="identity-card-head">
+						<div>
+							<div className="eyebrow">eMMC</div>
+							<h2>{emmc.area.model || emmc.cid.productName}</h2>
+							<p>
+								{emmc.cid.manufacturer} ·{' '}
+								{ext ? ext.mmcVersion : 'EXT_CSD 未就绪'}
+							</p>
+						</div>
+						<span className={`status-tag ${risk}`}>
+							<span className="status-dot" aria-hidden="true" />
+							{healthLabel}
+						</span>
 					</div>
-					<span className={`status-tag ${risk}`}>
-						<span className="status-dot" aria-hidden="true" />
-						{healthLabel}
-					</span>
-				</div>
-				<dl className="data-grid">
-					<DataItem label="厂家" value={emmc.cid.manufacturer} />
-					<DataItem label="厂家 ID" value={`0x${emmc.cid.manufacturerId.toString(16).padStart(2, '0').toUpperCase()}`} mono />
-					<DataItem label="产品版本" value={emmc.cid.productRevision || '—'} />
-					<DataItem label="序列号" value={emmc.cid.serial || '—'} mono />
-					<DataItem label="生产日期" value={emmc.cid.productionDate || '—'} />
-					<DataItem label="节点" value={`/dev/${emmc.area.node}`} mono />
-					<DataItem label="CID" value={emmc.cid.cid.toUpperCase()} mono wide />
-				</dl>
-			</section>
+					<dl className="data-grid">
+						<DataItem label="厂家" value={emmc.cid.manufacturer} />
+						<DataItem
+							label="厂家 ID"
+							value={`0x${emmc.cid.manufacturerId.toString(16).padStart(2, '0').toUpperCase()}`}
+							mono
+						/>
+						<DataItem
+							label="产品版本"
+							value={emmc.cid.productRevision || '—'}
+						/>
+						<DataItem label="序列号" value={emmc.cid.serial || '—'} mono />
+						<DataItem label="生产日期" value={emmc.cid.productionDate || '—'} />
+						<DataItem label="节点" value={`/dev/${emmc.area.node}`} mono />
+						<DataItem
+							label="CID"
+							value={emmc.cid.cid.toUpperCase()}
+							mono
+							wide
+						/>
+					</dl>
+				</section>
 
-			<section className="card">
-				<h3>容量与健康</h3>
-				<div className="hero-metric">
-					<strong>{formatBytes(emmc.area.bytes)}</strong>
-					<span>{formatInteger(Math.floor(emmc.area.bytes / 512))} 个 512 B 扇区</span>
-				</div>
-				{ext ? (
-					<>
-						<LifeMeter label="寿命类型 A" used={ext.lifeA} />
-						<LifeMeter label="寿命类型 B" used={ext.lifeB} />
-						<div className="inline-stats">
-							<div>
-								<span>RPMB</span>
-								<strong>{formatBytes(ext.rpmbBytes)}</strong>
+				<section className="card">
+					<h3>容量与健康</h3>
+					<div className="hero-metric">
+						<strong>{formatBytes(emmc.area.bytes)}</strong>
+						<span>
+							{formatInteger(Math.floor(emmc.area.bytes / 512))} 个 512 B 扇区
+						</span>
+					</div>
+					{ext ? (
+						<>
+							<LifeMeter label="寿命类型 A" used={ext.lifeA} />
+							<LifeMeter label="寿命类型 B" used={ext.lifeB} />
+							<div className="inline-stats">
+								<div>
+									<span>RPMB</span>
+									<strong>{formatBytes(ext.rpmbBytes)}</strong>
+								</div>
+								<div>
+									<span>Pre-EOL</span>
+									<strong>
+										{ext.preEol ? `${ext.preEol} · ${healthLabel}` : '未报告'}
+									</strong>
+								</div>
+								<div>
+									<span>RPMB 计数</span>
+									<strong>
+										{emmc.rpmb
+											? emmc.rpmb.counter ??
+												emmc.rpmb.result ??
+												emmc.rpmb.status
+											: '—'}
+									</strong>
+								</div>
 							</div>
-							<div>
-								<span>Pre-EOL</span>
-								<strong>{ext.preEol ? `${ext.preEol} · ${healthLabel}` : '未报告'}</strong>
+						</>
+					) : (
+						<p className="muted-empty">EXT_CSD 尚未就绪</p>
+					)}
+				</section>
+
+				<section className="card">
+					<h3>总线与分区配置</h3>
+					<dl className="stack-list">
+						<DataItem
+							label="接口模式"
+							value={
+								fallback
+									? `降级 · ${formatClockHz(fallback.activeHz ?? 0)}`
+									: ext?.interfaceMode ?? '—'
+							}
+						/>
+						<DataItem
+							label="总线位宽"
+							value={
+								fallback
+									? `${fallback.activeWidth} bit`
+									: ext
+										? `${ext.busWidthBits} bit`
+										: '—'
+							}
+						/>
+						<DataItem
+							label="Boot 访问"
+							value={fieldValue('PARTITION_CONFIG')}
+						/>
+						<DataItem
+							label="分区设置"
+							value={fieldValue('PARTITION_SETTING_COMPLETED')}
+						/>
+						<DataItem
+							label="USER 写保护"
+							value={
+								emmc.area.readOnly || ext?.writeProtected ? '已启用' : '未启用'
+							}
+						/>
+					</dl>
+				</section>
+
+				<section className="card">
+					<h3>存储区域</h3>
+					<div className="area-list">
+						{emmc.areas.map((area) => (
+							<div className="area-row" key={`${area.node}-${area.label}`}>
+								<span className="area-label">{area.label}</span>
+								<span className="area-node">/dev/{area.node}</span>
+								<strong>{formatBytes(area.bytes)}</strong>
+								<span
+									className={`area-access ${area.readOnly ? 'readonly' : ''}`}
+								>
+									{area.readOnly ? '只读' : '读写'}
+								</span>
 							</div>
-							<div>
-								<span>RPMB 计数</span>
-								<strong>
-									{emmc.rpmb
-										? emmc.rpmb.counter ?? emmc.rpmb.result ?? emmc.rpmb.status
-										: '—'}
-								</strong>
-							</div>
-						</div>
-					</>
-				) : (
-					<p className="muted-empty">EXT_CSD 尚未就绪</p>
-				)}
-			</section>
-
-			<section className="card">
-				<h3>总线与分区配置</h3>
-				<dl className="stack-list">
-					<DataItem
-						label="接口模式"
-						value={fallback ? `降级 · ${formatClockHz(fallback.activeHz ?? 0)}` : ext?.interfaceMode ?? '—'}
-					/>
-					<DataItem
-						label="总线位宽"
-						value={fallback ? `${fallback.activeWidth} bit` : ext ? `${ext.busWidthBits} bit` : '—'}
-					/>
-					<DataItem label="Boot 访问" value={fieldValue('PARTITION_CONFIG')} />
-					<DataItem label="分区设置" value={fieldValue('PARTITION_SETTING_COMPLETED')} />
-					<DataItem label="USER 写保护" value={emmc.area.readOnly || ext?.writeProtected ? '已启用' : '未启用'} />
-				</dl>
-			</section>
-
-			<section className="card">
-				<h3>固件</h3>
-				<dl className="stack-list">
-					<DataItem label="固件系列" value={state.firmware?.firmware ? `SKUFS ${state.firmware.firmware}` : 'SKUFS'} />
-					<DataItem label="协议版本" value={String(state.firmware?.protocol ?? '—')} />
-					<DataItem label="维护版本" value={String(state.firmwareStatus?.revision ?? '—')} />
-					<DataItem label="阶段" value={String(state.firmwareStatus?.phase ?? '—')} />
-					<DataItem label="启动 ID" value={shortHex(String(state.firmwareStatus?.boot ?? state.firmware?.boot ?? ''), 18)} mono />
-				</dl>
-			</section>
-
-			<section className="card">
-				<h3>存储区域</h3>
-				<div className="area-list">
-					{emmc.areas.map((area) => (
-						<div className="area-row" key={`${area.node}-${area.label}`}>
-							<span className="area-label">{area.label}</span>
-							<span className="area-node">/dev/{area.node}</span>
-							<strong>{formatBytes(area.bytes)}</strong>
-							<span className={`area-access ${area.readOnly ? 'readonly' : ''}`}>
-								{area.readOnly ? '只读' : '读写'}
-							</span>
-						</div>
-					))}
-				</div>
-			</section>
+						))}
+					</div>
+				</section>
 			</div>
 		</div>
 	);
 }
 
-function LifeMeter({ label, used }: { label: string; used: number }) {
-	const percent = Math.min(100, Math.max(0, used * 10));
-	const tone = used >= 7 ? 'critical' : used >= 4 ? 'warning' : 'good';
+function LifeMeter({ label, used }: { label: string; used: number | null }) {
+	const percent = Math.min(100, Math.max(0, (used ?? 0) * 10));
+	const tone =
+		(used ?? 0) >= 7 ? 'critical' : (used ?? 0) >= 4 ? 'warning' : 'good';
 	return (
 		<div className="life-meter">
 			<div className="life-meter-head">
 				<span>{label}</span>
-				<strong>{used ? `${percent}%` : '未报告'}</strong>
+				<strong>{used === null ? '—' : used ? `${percent}%` : '未报告'}</strong>
 			</div>
 			<div className="meter-track" aria-hidden="true">
 				<span className={tone} style={{ width: `${percent}%` }} />
@@ -870,58 +953,84 @@ function DataItem({
 	);
 }
 
-function PartitionsPage({ emmc }: { emmc: EmmcSnapshot }) {
-	const partitions = emmc.partitions;
+function SettingsPage({
+	state,
+	onInstallDriver,
+	driverInstalling,
+	driverMessage,
+}: {
+	state: A7aState;
+	onInstallDriver: () => void;
+	driverInstalling: boolean;
+	driverMessage: string;
+}) {
 	return (
 		<div className="section-stack">
 			<div className="section-title-row">
-				<h2>分区表</h2>
-				<span className="count-badge">
-					{emmc.partitionTable ? `${emmc.partitionTable} · ${partitions.length}` : partitions.length}
-				</span>
+				<h2>设置</h2>
 			</div>
-			{emmc.partitionsError ? (
-				<div className="warning-banner">
-					<Icon name="alert" size={15} />
-					<span>分区表读取失败：{emmc.partitionsError}</span>
-				</div>
-			) : null}
-			{partitions.length === 0 ? (
-				<div className="empty-panel">
-					<div className="empty-icon">
-						<Icon name="partition" size={26} />
-					</div>
-					<strong>未发现分区表</strong>
-					<span>{formatBytes(emmc.area.bytes)} · {formatInteger(Math.floor(emmc.area.bytes / 512))} 扇区</span>
-				</div>
-			) : (
-				<div className="table-card">
-					<table>
-						<thead>
-							<tr>
-								<th>#</th>
-								<th>名称</th>
-								<th>起始 LBA</th>
-								<th>结束 LBA</th>
-								<th>扇区数</th>
-								<th>大小</th>
-							</tr>
-						</thead>
-						<tbody>
-							{partitions.map((part) => (
-								<tr key={`${part.index}-${part.firstLba}`}>
-									<td className="muted">{part.index}</td>
-									<td className="strong-cell">{part.name}</td>
-									<td className="mono">{part.firstLba}</td>
-									<td className="mono">{part.lastLba}</td>
-									<td className="mono">{part.sectors}</td>
-									<td className="mono">{part.sizeDisplay}</td>
-								</tr>
-							))}
-						</tbody>
-					</table>
-				</div>
-			)}
+			<section className="card">
+				<h3>设备固件</h3>
+				<dl className="stack-list">
+					<DataItem
+						label="固件版本"
+						value={
+							state.connected ? String(state.firmware?.firmware ?? '—') : '—'
+						}
+					/>
+					<DataItem
+						label="协议版本"
+						value={
+							state.connected ? String(state.firmware?.protocol ?? '—') : '—'
+						}
+					/>
+					<DataItem
+						label="维护版本"
+						value={
+							state.connected
+								? String(state.firmwareStatus?.revision ?? '—')
+								: '—'
+						}
+					/>
+					<DataItem
+						label="阶段"
+						value={
+							state.connected ? String(state.firmwareStatus?.phase ?? '—') : '—'
+						}
+					/>
+					<DataItem
+						label="启动 ID"
+						value={
+							state.connected
+								? shortHex(
+										String(
+											state.firmwareStatus?.boot ?? state.firmware?.boot ?? '',
+										),
+										18,
+									)
+								: '—'
+						}
+						mono
+					/>
+				</dl>
+			</section>
+			<section className="card">
+				<h3>USB 驱动</h3>
+				<button
+					type="button"
+					className="btn secondary"
+					onClick={onInstallDriver}
+					disabled={state.busy || driverInstalling}
+				>
+					<Icon name="shield" size={16} />
+					{driverInstalling ? '正在安装…' : '安装 WinUSB 驱动'}
+				</button>
+				{driverMessage ? <p role="status">{driverMessage}</p> : null}
+			</section>
+			<details className="card register-details">
+				<summary>EXT_CSD 寄存器</summary>
+				<RegistersPage emmc={state.emmc} />
+			</details>
 		</div>
 	);
 }
@@ -1029,7 +1138,12 @@ function ImagesPage({
 				) : null}
 
 				<div className="action-grid">
-					<button type="button" className="btn primary" onClick={onRead} disabled={disabled}>
+					<button
+						type="button"
+						className="btn primary"
+						onClick={onRead}
+						disabled={disabled}
+					>
 						<Icon name="download" size={16} />
 						<span>读取</span>
 					</button>
@@ -1067,7 +1181,11 @@ function ImagesPage({
 				state={state}
 				onCancel={onCancel}
 				idleLeft={`LBA ${offsetSector || '—'} · ${lengthMiB || '—'} MiB`}
-				idleRight={state.emmc ? `${state.emmc.area.label} · /dev/${state.emmc.area.node}` : ''}
+				idleRight={
+					state.emmc
+						? `${state.emmc.area.label} · /dev/${state.emmc.area.node}`
+						: ''
+				}
 			/>
 		</div>
 	);
@@ -1105,7 +1223,11 @@ function OperationProgress({
 						</div>
 						<div className="progress-controls">
 							{determinate ? <strong>{percent.toFixed(0)}%</strong> : null}
-							<button type="button" className="btn ghost compact" onClick={onCancel}>
+							<button
+								type="button"
+								className="btn ghost compact"
+								onClick={onCancel}
+							>
 								取消
 							</button>
 						</div>
@@ -1141,14 +1263,26 @@ function SpeedGauge({
 	label: string;
 }) {
 	const max = 400;
-	const clamped = Math.max(0, Math.min(max, Number.isFinite(value) ? value : 0));
+	const clamped = Math.max(
+		0,
+		Math.min(max, Number.isFinite(value) ? value : 0),
+	);
 	const progress = clamped / max;
 	const needleAngle = -90 + progress * 180;
 	const marks = [0, 100, 200, 300, 400].map((mark) => {
 		const theta = Math.PI - (mark / max) * Math.PI;
-		const outer = { x: 140 + Math.cos(theta) * 105, y: 150 - Math.sin(theta) * 105 };
-		const inner = { x: 140 + Math.cos(theta) * 96, y: 150 - Math.sin(theta) * 96 };
-		const text = { x: 140 + Math.cos(theta) * 79, y: 150 - Math.sin(theta) * 79 + 3 };
+		const outer = {
+			x: 140 + Math.cos(theta) * 105,
+			y: 150 - Math.sin(theta) * 105,
+		};
+		const inner = {
+			x: 140 + Math.cos(theta) * 96,
+			y: 150 - Math.sin(theta) * 96,
+		};
+		const text = {
+			x: 140 + Math.cos(theta) * 79,
+			y: 150 - Math.sin(theta) * 79 + 3,
+		};
 		return { mark, outer, inner, text };
 	});
 	return (
@@ -1157,8 +1291,17 @@ function SpeedGauge({
 				<span>速度表</span>
 				<span>{label}</span>
 			</div>
-			<svg className="speed-gauge" viewBox="0 0 280 170" role="img" aria-label={`${label} ${value.toFixed(1)} MiB/s`}>
-				<path className="gauge-track" d="M35 150 A105 105 0 0 1 245 150" pathLength={100} />
+			<svg
+				className="speed-gauge"
+				viewBox="0 0 280 170"
+				role="img"
+				aria-label={`${label} ${value.toFixed(1)} MiB/s`}
+			>
+				<path
+					className="gauge-track"
+					d="M35 150 A105 105 0 0 1 245 150"
+					pathLength={100}
+				/>
 				<path
 					className="gauge-value"
 					d="M35 150 A105 105 0 0 1 245 150"
@@ -1174,7 +1317,12 @@ function SpeedGauge({
 							x2={outer.x}
 							y2={outer.y}
 						/>
-						<text className="gauge-label" x={text.x} y={text.y} textAnchor="middle">
+						<text
+							className="gauge-label"
+							x={text.x}
+							y={text.y}
+							textAnchor="middle"
+						>
 							{mark}
 						</text>
 					</g>
@@ -1207,11 +1355,15 @@ function SpeedTestPage({
 	onCancel,
 }: {
 	state: A7aState;
-	emmc: EmmcSnapshot;
-	onRun: (offsetSector: number, sizeMiB: number, cleanup: boolean) => Promise<void>;
+	emmc: EmmcSnapshot | null;
+	onRun: (
+		offsetSector: number,
+		sizeMiB: number,
+		cleanup: boolean,
+	) => Promise<void>;
 	onCancel: () => void;
 }) {
-	const totalSectors = Math.floor(emmc.area.bytes / 512);
+	const totalSectors = Math.floor((emmc?.area.bytes ?? 0) / 512);
 	const [sizeMiB, setSizeMiB] = useState('256');
 	const [offset, setOffset] = useState('0');
 	const [cleanup, setCleanup] = useState(true);
@@ -1338,7 +1490,7 @@ function SpeedTestPage({
 				state={state}
 				onCancel={onCancel}
 				idleLeft={`${sizeMiB || '—'} MiB · LBA ${offset || '—'}`}
-				idleRight={`${emmc.area.model || emmc.cid.productName} · 回读 CRC32 校验`}
+				idleRight={`${emmc?.area.model || emmc?.cid.productName} · 回读 CRC32 校验`}
 			/>
 
 			{result ? (
@@ -1378,7 +1530,11 @@ function SpeedTestPage({
 	);
 }
 
-const FORMAT_OPTIONS: Array<{ id: FormatMode; label: string; description: string }> = [
+const FORMAT_OPTIONS: Array<{
+	id: FormatMode;
+	label: string;
+	description: string;
+}> = [
 	{
 		id: 'fat32',
 		label: 'FAT32 单分区',
@@ -1403,13 +1559,13 @@ function FormatPage({
 	onCancel,
 }: {
 	state: A7aState;
-	emmc: EmmcSnapshot;
+	emmc: EmmcSnapshot | null;
 	onFormat: (mode: FormatMode) => Promise<void>;
 	onCancel: () => void;
 }) {
 	const [mode, setMode] = useState<FormatMode>('fat32');
 	const result = state.lastFormat;
-	const model = emmc.area.model || emmc.cid.productName || 'eMMC';
+	const model = emmc?.area.model || emmc?.cid.productName || '—';
 	return (
 		<div className="section-stack">
 			<div className="section-title-row">
@@ -1422,10 +1578,14 @@ function FormatPage({
 					</div>
 					<div>
 						<strong>{model}</strong>
-						<span>{formatBytes(emmc.area.bytes)} · USER 区</span>
+						<span>{formatBytes(emmc?.area.bytes ?? 0)} · USER 区</span>
 					</div>
 				</div>
-				<div className="format-options" role="radiogroup" aria-label="格式化方式">
+				<div
+					className="format-options"
+					role="radiogroup"
+					aria-label="格式化方式"
+				>
 					{FORMAT_OPTIONS.map((option) => (
 						<label
 							key={option.id}
@@ -1450,7 +1610,7 @@ function FormatPage({
 					type="button"
 					className="btn primary danger-fill action-button"
 					onClick={() => onFormat(mode)}
-					disabled={state.busy || emmc.area.readOnly}
+					disabled={state.busy || (emmc?.area.readOnly ?? true)}
 				>
 					<Icon name="format" size={16} />
 					<span>开始格式化</span>
@@ -1460,8 +1620,8 @@ function FormatPage({
 			<OperationProgress
 				state={state}
 				onCancel={onCancel}
-				idleLeft={`${model} · ${formatBytes(emmc.area.bytes)}`}
-				idleRight={`${emmc.area.label} · /dev/${emmc.area.node}`}
+				idleLeft={`${model} · ${formatBytes(emmc?.area.bytes ?? 0)}`}
+				idleRight={`${emmc?.area.label ?? '—'} · /dev/${emmc?.area.node ?? '—'}`}
 			/>
 
 			{result ? (
@@ -1493,7 +1653,11 @@ function FormatPage({
 							/>
 							<DataItem
 								label="簇大小"
-								value={result.clusterSizeBytes ? formatBytes(result.clusterSizeBytes) : '—'}
+								value={
+									result.clusterSizeBytes
+										? formatBytes(result.clusterSizeBytes)
+										: '—'
+								}
 							/>
 						</dl>
 					) : null}
@@ -1518,7 +1682,7 @@ function BurnPage({
 	onCancel,
 }: {
 	state: A7aState;
-	emmc: EmmcSnapshot;
+	emmc: EmmcSnapshot | null;
 	selectedImage: PickedImage | null;
 	verify: boolean;
 	onVerifyChange: (value: boolean) => void;
@@ -1529,21 +1693,25 @@ function BurnPage({
 }) {
 	const [dragging, setDragging] = useState(false);
 	const [dropError, setDropError] = useState('');
-	const model = emmc.area.model || emmc.cid.productName || 'eMMC';
-	const sizeError = selectedImage
-		? selectedImage.size > emmc.area.bytes
-			? `镜像大于目标容量 ${formatBytes(emmc.area.bytes)}`
-			: selectedImage.size === 0
-				? '镜像文件为空'
-				: selectedImage.size % 512 !== 0
-					? '镜像大小必须是 512 字节的整数倍'
-					: ''
-		: '';
+	const model = emmc?.area.model || emmc?.cid.productName || '—';
+	const sizeError =
+		selectedImage && emmc
+			? selectedImage.size > (emmc?.area.bytes ?? 0)
+				? `镜像大于目标容量 ${formatBytes(emmc?.area.bytes ?? 0)}`
+				: selectedImage.size === 0
+					? '镜像文件为空'
+					: selectedImage.size % 512 !== 0
+						? '镜像大小必须是 512 字节的整数倍'
+						: ''
+			: '';
 	const result = state.burnResult;
 
 	const dropFile = async (event: React.DragEvent<HTMLDivElement>) => {
 		event.preventDefault();
 		setDragging(false);
+		if (!emmc || state.busy) {
+			return;
+		}
 		const file = event.dataTransfer.files?.[0];
 		if (!file) {
 			return;
@@ -1608,7 +1776,7 @@ function BurnPage({
 						<strong>{model}</strong>
 					</div>
 					<div className="burn-target-meta">
-						<span>{formatBytes(emmc.area.bytes)}</span>
+						<span>{formatBytes(emmc?.area.bytes ?? 0)}</span>
 						<strong>USER · LBA 0</strong>
 					</div>
 				</div>
@@ -1659,7 +1827,9 @@ function BurnPage({
 							<span className="eyebrow">最近烧录</span>
 							<h3>{result.fileName}</h3>
 						</div>
-						<span className={`status-tag ${result.verified ? 'good' : 'neutral'}`}>
+						<span
+							className={`status-tag ${result.verified ? 'good' : 'neutral'}`}
+						>
 							<span className="status-dot" />
 							{result.verified ? '校验通过' : '烧录完成'}
 						</span>
@@ -1678,7 +1848,9 @@ function BurnPage({
 					<div className="result-meta">
 						<span>{formatBytes(result.sizeBytes)}</span>
 						<span>写入 {formatDurationMs(result.writeMs)}</span>
-						{result.verifyMs ? <span>校验 {formatDurationMs(result.verifyMs)}</span> : null}
+						{result.verifyMs ? (
+							<span>校验 {formatDurationMs(result.verifyMs)}</span>
+						) : null}
 						<span>{result.fileName}</span>
 					</div>
 				</section>
@@ -1687,9 +1859,9 @@ function BurnPage({
 	);
 }
 
-function RegistersPage({ emmc }: { emmc: EmmcSnapshot }) {
+function RegistersPage({ emmc }: { emmc: EmmcSnapshot | null }) {
 	const [query, setQuery] = useState('');
-	const fields = emmc.extCsd?.fields ?? [];
+	const fields = emmc?.extCsd?.fields ?? [];
 	const filtered = useMemo(() => {
 		const normalized = query.trim().toLowerCase();
 		if (!normalized) {
@@ -1702,7 +1874,7 @@ function RegistersPage({ emmc }: { emmc: EmmcSnapshot }) {
 		);
 	}, [fields, query]);
 
-	if (!emmc.extCsd) {
+	if (!emmc?.extCsd) {
 		return (
 			<div className="empty-panel">
 				<div className="empty-icon">
@@ -1742,7 +1914,9 @@ function RegistersPage({ emmc }: { emmc: EmmcSnapshot }) {
 					<tbody>
 						{filtered.map((field) => (
 							<tr key={field.key}>
-								<td className="mono muted">0x{field.offset.toString(16).padStart(2, '0').toUpperCase()}</td>
+								<td className="mono muted">
+									0x{field.offset.toString(16).padStart(2, '0').toUpperCase()}
+								</td>
 								<td className="mono strong-cell">{field.key}</td>
 								<td className="mono">{field.raw}</td>
 								<td>{field.display}</td>
@@ -1751,7 +1925,9 @@ function RegistersPage({ emmc }: { emmc: EmmcSnapshot }) {
 						))}
 					</tbody>
 				</table>
-				{filtered.length === 0 ? <div className="table-empty">没有匹配的寄存器</div> : null}
+				{filtered.length === 0 ? (
+					<div className="table-empty">没有匹配的寄存器</div>
+				) : null}
 			</div>
 		</div>
 	);
@@ -1770,7 +1946,7 @@ function ActivityPanel({
 		if (list) {
 			list.scrollTop = list.scrollHeight;
 		}
-	}, [state.logs.length]);
+	}, [state.logs[state.logs.length - 1]?.id]);
 	return (
 		<aside className="activity-panel" aria-label="操作日志">
 			<header className="activity-head">
@@ -1801,101 +1977,6 @@ function LogRow({ entry }: { entry: A7aLogEntry }) {
 			<time>{entry.time}</time>
 			<span className="log-dot" aria-hidden="true" />
 			<p>{entry.message}</p>
-		</div>
-	);
-}
-
-function ConnectingView({
-	label,
-	progress,
-	onCancel,
-}: {
-	label: string;
-	progress?: A7aState['progress'];
-	onCancel?: () => void;
-}) {
-	return (
-		<div className="center-view">
-			<div className="center-card">
-				<span className="large-spinner" aria-hidden="true" />
-				<strong>{label}</strong>
-				{progress && progress.label !== label ? <span>{progress.label}</span> : null}
-				{onCancel ? (
-					<button type="button" className="btn secondary compact" onClick={onCancel}>
-						取消
-					</button>
-				) : null}
-			</div>
-		</div>
-	);
-}
-
-function DisconnectedView({
-	state,
-	onRefresh,
-	onInstallDriver,
-	driverInstalling,
-	driverMessage,
-	onRescan,
-}: {
-	state: A7aState | null;
-	onRefresh: () => void;
-	onInstallDriver: () => void;
-	driverInstalling: boolean;
-	driverMessage: string;
-	onRescan: () => void;
-}) {
-	const hostConnected = Boolean(state?.connected);
-	const diagnosis = state?.busDiagnosis;
-	return (
-		<div className="center-view">
-			<div className={`disconnected-card ${diagnosis?.status === 'failed' ? 'has-diagnosis' : ''}`}>
-				<div className="empty-icon large" aria-hidden="true">
-					<Icon name={hostConnected ? 'chip' : 'plug'} size={32} />
-				</div>
-				<h1>{hostConnected ? '未检测到 eMMC' : '未连接 A7A'}</h1>
-				<p>
-					{hostConnected
-						? '设备通信正常，但没有枚举到 eMMC USER 区。'
-						: '请连接 USB3 数据线，并确认 A7A 已通电。'}
-				</p>
-				{state?.error ? (
-					<div className="center-error" role="alert">
-						<Icon name="alert" size={15} />
-						<span>{state.error}</span>
-					</div>
-				) : null}
-				{hostConnected && diagnosis?.status === 'failed' ? (
-					<BusDiagnosisCard diagnosis={diagnosis} />
-				) : null}
-				{driverMessage ? (
-					<div className="driver-message" role="status">
-						{driverMessage}
-					</div>
-				) : null}
-				<div className="center-actions">
-					<button
-						type="button"
-						className="btn primary"
-						onClick={hostConnected ? onRescan : onRefresh}
-						disabled={Boolean(state?.busy)}
-					>
-						<Icon name="refresh" size={16} />
-						<span>{hostConnected ? '重新扫描' : '扫描设备'}</span>
-					</button>
-					{!hostConnected ? (
-						<button
-							type="button"
-							className="btn secondary"
-							onClick={onInstallDriver}
-							disabled={driverInstalling}
-						>
-							<Icon name="shield" size={16} />
-							<span>{driverInstalling ? '正在安装…' : '安装驱动'}</span>
-						</button>
-					) : null}
-				</div>
-			</div>
 		</div>
 	);
 }
