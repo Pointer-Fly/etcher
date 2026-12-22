@@ -38,6 +38,10 @@ const CMD_TEST_PUSH = 6;
 const MAX_CONTROL_PAYLOAD = 4096;
 const IO_CHUNK = 1024 * 1024;
 const READ_QUEUE_DEPTH = 4;
+// Raw reads have no firmware cancel frame; each command is bounded so a
+// cancelled read can drain its remainder and keep the next command aligned.
+const READ_SEGMENT_BYTES = 256 * 1024 * 1024;
+const STREAM_CANCEL_FRAME = Buffer.from([0xff, 0xff, 0xff, 0xff]);
 
 interface EndpointDescriptorLike {
 	bmAttributes: number;
@@ -69,6 +73,7 @@ interface DeviceLike {
 	};
 	open(): void;
 	close(): void;
+	reset?(callback: (error?: Error) => void): void;
 	interfaces: InterfaceLike[];
 }
 
@@ -80,6 +85,7 @@ export class SkufsDeviceError extends Error {
 			| 'DEVICE_BUSY'
 			| 'USB_ERROR'
 			| 'PROTOCOL_ERROR'
+			| 'SESSION_ERROR'
 			| 'CANCELLED',
 	) {
 		super(message);
@@ -111,6 +117,10 @@ export class SkufsDevice {
 		if (this.isConnected) {
 			return;
 		}
+		await this.connectInternal(true);
+	}
+
+	private async connectInternal(allowReset: boolean): Promise<void> {
 		const candidates = (getUsb().getDeviceList() as unknown as DeviceLike[]).filter(
 			(device) =>
 				device.deviceDescriptor.idVendor === 0x1d6b &&
@@ -175,7 +185,7 @@ export class SkufsDevice {
 							if (
 								attempt === 0 &&
 								error instanceof SkufsDeviceError &&
-								error.code === 'PROTOCOL_ERROR'
+								(error.code === 'PROTOCOL_ERROR' || error.code === 'SESSION_ERROR')
 							) {
 								await this.drainInput();
 								continue;
@@ -211,6 +221,19 @@ export class SkufsDevice {
 				this.outEp = undefined;
 				this.inEp = undefined;
 			}
+		}
+		const recoverable =
+			lastError instanceof SkufsDeviceError &&
+			(lastError.code === 'SESSION_ERROR' ||
+				lastError.code === 'USB_ERROR' ||
+				lastError.code === 'PROTOCOL_ERROR');
+		if (allowReset && recoverable) {
+			await sleep(150);
+		}
+		if (allowReset && recoverable && (await resetSkufsUsbDevice())) {
+			await sleep(1200);
+			await this.connectInternal(false);
+			return;
 		}
 		const detail = lastError instanceof Error ? lastError.message : String(lastError);
 		throw new SkufsDeviceError(
@@ -294,26 +317,17 @@ export class SkufsDevice {
 			if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(length) || offset < 0 || length <= 0) {
 				throw new Error('读取范围无效');
 			}
-			const requestId = this.nextRequestId++;
-			await this.sendRequest(CMD_READ, 0, requestId, offset, length, Buffer.from(target, 'ascii'), Buffer.alloc(0));
-			const header = await this.readResponseHeader(requestId);
-			if (header.status !== 0) {
-				await this.consumeError(header);
-				throw new SkufsDeviceError(`读取失败，状态 ${header.status}`, 'PROTOCOL_ERROR');
-			}
-			if (header.messageLength > 0) {
-				await this.readExact(header.messageLength);
-			}
-			if (header.dataLength !== BigInt(length)) {
-				throw new SkufsDeviceError(`读取长度不一致：请求 ${length}，设备声明 ${header.dataLength}`, 'PROTOCOL_ERROR');
-			}
 			let completed = 0;
 			const hash = new Crc32();
-			await this.readChunks(length, (data) => {
-				completed += data.length;
-				hash.update(data);
-				onChunk?.(data, completed, length);
-			});
+			while (completed < length) {
+				this.throwIfCancelled();
+				const segmentLength = Math.min(READ_SEGMENT_BYTES, length - completed);
+				await this.readRawSegment(target, offset + completed, segmentLength, (data) => {
+					completed += data.length;
+					hash.update(data);
+					onChunk?.(data, completed, length);
+				});
+			}
 			return { offset, bytes: completed, crc32: hash.hex() };
 		});
 	}
@@ -329,29 +343,20 @@ export class SkufsDevice {
 			if (!Number.isSafeInteger(offset) || !Number.isSafeInteger(length) || offset < 0 || length <= 0) {
 				throw new Error('读取范围无效');
 			}
-			const requestId = this.nextRequestId++;
-			await this.sendRequest(CMD_READ, 0, requestId, offset, length, Buffer.from(target, 'ascii'), Buffer.alloc(0));
-			const header = await this.readResponseHeader(requestId);
-			if (header.status !== 0) {
-				await this.consumeError(header);
-				throw new SkufsDeviceError(`读取失败，状态 ${header.status}`, 'PROTOCOL_ERROR');
-			}
-			if (header.messageLength > 0) {
-				await this.readExact(header.messageLength);
-			}
-			if (header.dataLength !== BigInt(length)) {
-				throw new SkufsDeviceError(`读取长度不一致：请求 ${length}，设备声明 ${header.dataLength}`, 'PROTOCOL_ERROR');
-			}
 			const handle = await fs.open(filePath, 'w');
 			const hash = new Crc32();
 			let completed = 0;
 			try {
-				await this.readChunks(length, async (data) => {
-					await handle.write(data);
-					hash.update(data);
-					completed += data.length;
-					onProgress?.(completed, length);
-				});
+				while (completed < length) {
+					this.throwIfCancelled();
+					const segmentLength = Math.min(READ_SEGMENT_BYTES, length - completed);
+					await this.readRawSegment(target, offset + completed, segmentLength, async (data) => {
+						await handle.write(data);
+						hash.update(data);
+						completed += data.length;
+						onProgress?.(completed, length);
+					});
+				}
 			} finally {
 				await handle.close();
 			}
@@ -386,7 +391,9 @@ export class SkufsDevice {
 			let completed = 0;
 			try {
 				while (completed < length) {
-					this.throwIfCancelled();
+					if (this.cancelRequested) {
+						await this.cancelFramedWrite(requestId);
+					}
 					const count = Math.min(IO_CHUNK, length - completed);
 					const data = Buffer.alloc(count);
 					const result = await handle.read(data, 0, count, completed);
@@ -401,6 +408,7 @@ export class SkufsDevice {
 			} finally {
 				await handle.close();
 			}
+			this.cancelRequested = false;
 			const response = await this.readResponseHeader(requestId);
 			await this.consumeSuccess(response);
 			return { offset, bytes: completed, crc32: hash.hex() };
@@ -422,11 +430,16 @@ export class SkufsDevice {
 				Buffer.from(target, 'ascii'),
 				Buffer.alloc(0),
 			);
-			for (let sent = 0; sent < data.length; sent += IO_CHUNK) {
-				this.throwIfCancelled();
+			let sent = 0;
+			while (sent < data.length) {
+				if (this.cancelRequested) {
+					await this.cancelFramedWrite(requestId);
+				}
 				const count = Math.min(IO_CHUNK, data.length - sent);
 				await this.writeDataFrame(data.subarray(sent, sent + count));
+				sent += count;
 			}
+			this.cancelRequested = false;
 			const response = await this.readResponseHeader(requestId);
 			await this.consumeSuccess(response);
 			const hash = new Crc32();
@@ -467,7 +480,9 @@ export class SkufsDevice {
 			let completed = 0;
 			let index = 0;
 			while (completed < length) {
-				this.throwIfCancelled();
+				if (this.cancelRequested) {
+					await this.cancelFramedWrite(requestId);
+				}
 				const count = Math.min(IO_CHUNK, length - completed);
 				const data = buildChunk(index, offset + completed, count);
 				if (data.length !== count) {
@@ -479,6 +494,7 @@ export class SkufsDevice {
 				index++;
 				onProgress?.(completed, length);
 			}
+			this.cancelRequested = false;
 			const response = await this.readResponseHeader(requestId);
 			await this.consumeSuccess(response);
 			return { offset, bytes: completed, crc32: hash.hex() };
@@ -522,10 +538,10 @@ export class SkufsDevice {
 			const requestId = this.nextRequestId++;
 			await this.sendRequest(CMD_TEST_PUSH, 1, requestId, 0, data.length, Buffer.alloc(0), Buffer.alloc(0));
 			for (let sent = 0; sent < data.length; sent += IO_CHUNK) {
-				this.throwIfCancelled();
 				const count = Math.min(IO_CHUNK, data.length - sent);
 				await this.writeDataFrame(data.subarray(sent, sent + count));
 			}
+			this.cancelRequested = false;
 			const response = await this.readResponseHeader(requestId);
 			const payload = await this.readPayload(response);
 			if (response.status !== 0) {
@@ -601,14 +617,17 @@ export class SkufsDevice {
 	}> {
 		const header = await this.readExact(RESPONSE_HEADER);
 		if (header.subarray(0, 4).toString('ascii') !== MAGIC_RESPONSE) {
-			throw new SkufsDeviceError('SKUFS 响应魔数不匹配', 'PROTOCOL_ERROR');
+			throw new SkufsDeviceError('SKUFS 响应魔数不匹配', 'SESSION_ERROR');
 		}
 		const status = header.readInt32LE(4);
 		const responseId = header.readUInt32LE(8);
 		const dataLength = header.readBigUInt64LE(12);
 		const messageLength = header.readUInt32LE(20);
 		if (responseId !== (requestId >>> 0)) {
-			throw new SkufsDeviceError(`响应 request_id 不匹配：期望 ${requestId}，收到 ${responseId}`, 'PROTOCOL_ERROR');
+			throw new SkufsDeviceError(
+				`响应 request_id 不匹配：期望 ${requestId}，收到 ${responseId}`,
+				'SESSION_ERROR',
+			);
 		}
 		return { status, requestId: responseId, dataLength, messageLength };
 	}
@@ -681,6 +700,20 @@ export class SkufsDevice {
 		await this.writePacket(frame);
 	}
 
+	private async cancelFramedWrite(requestId: number): Promise<never> {
+		await this.writePacket(STREAM_CANCEL_FRAME);
+		this.cancelRequested = false;
+		const response = await this.readResponseHeader(requestId);
+		const payload = await this.readPayload(response);
+		if (response.status !== 0) {
+			throw new SkufsDeviceError(
+				payload.message || `取消失败，状态 ${response.status}`,
+				'PROTOCOL_ERROR',
+			);
+		}
+		throw new SkufsDeviceError('操作已取消', 'CANCELLED');
+	}
+
 	private async drainInput(): Promise<void> {
 		const inEp = this.inEp;
 		if (!inEp) {
@@ -712,6 +745,39 @@ export class SkufsDevice {
 		} finally {
 			inEp.timeout = 60000;
 		}
+	}
+
+	private async readRawSegment(
+		target: string,
+		offset: number,
+		length: number,
+		onChunk: (chunk: Buffer) => void | Promise<void>,
+	): Promise<void> {
+		const requestId = this.nextRequestId++;
+		await this.sendRequest(
+			CMD_READ,
+			0,
+			requestId,
+			offset,
+			length,
+			Buffer.from(target, 'ascii'),
+			Buffer.alloc(0),
+		);
+		const header = await this.readResponseHeader(requestId);
+		if (header.status !== 0) {
+			await this.consumeError(header);
+			throw new SkufsDeviceError(`读取失败，状态 ${header.status}`, 'PROTOCOL_ERROR');
+		}
+		if (header.messageLength > 0) {
+			await this.readExact(header.messageLength);
+		}
+		if (header.dataLength !== BigInt(length)) {
+			throw new SkufsDeviceError(
+				`读取长度不一致：请求 ${length}，设备声明 ${header.dataLength}`,
+				'PROTOCOL_ERROR',
+			);
+		}
+		await this.readChunks(length, onChunk);
 	}
 
 	private async readChunks(
@@ -747,9 +813,9 @@ export class SkufsDevice {
 		}
 
 		let received = 0;
+		let cancelled = false;
 		try {
 			while (received < length) {
-				this.throwIfCancelled();
 				const item = pending.shift();
 				if (!item) {
 					throw new SkufsDeviceError('USB 读取队列异常', 'PROTOCOL_ERROR');
@@ -772,7 +838,12 @@ export class SkufsDevice {
 					);
 				}
 				received += chunk.length;
-				await onChunk(chunk);
+				if (this.cancelRequested) {
+					cancelled = true;
+				}
+				if (!cancelled) {
+					await onChunk(chunk);
+				}
 				submit();
 			}
 		} finally {
@@ -780,6 +851,9 @@ export class SkufsDevice {
 			for (const item of pending) {
 				void item.promise;
 			}
+		}
+		if (cancelled) {
+			throw new SkufsDeviceError('操作已取消', 'CANCELLED');
 		}
 	}
 
@@ -794,7 +868,6 @@ export class SkufsDevice {
 		const chunks: Buffer[] = [];
 		let remaining = length;
 		while (remaining > 0) {
-			this.throwIfCancelled();
 			let chunk: Buffer | undefined;
 			try {
 				chunk = await inEp.transferAsync(remaining);
@@ -820,6 +893,37 @@ export class SkufsDevice {
 	}
 }
 
+async function resetSkufsUsbDevice(): Promise<boolean> {
+	const candidates = (getUsb().getDeviceList() as unknown as DeviceLike[]).filter(
+		(device) =>
+			device.deviceDescriptor.idVendor === 0x1d6b &&
+			device.deviceDescriptor.idProduct === 0x0107,
+	);
+	for (const candidate of candidates) {
+		if (!candidate.reset) {
+			continue;
+		}
+		try {
+			candidate.open();
+			try {
+				await new Promise<void>((resolve, reject) => {
+					candidate.reset!((error) => (error ? reject(error) : resolve()));
+				});
+				return true;
+			} finally {
+				try {
+					candidate.close();
+				} catch {
+					// A bus reset may invalidate the handle before close.
+				}
+			}
+		} catch {
+			// Try any other matching interface; otherwise leave normal reconnect handling.
+		}
+	}
+	return false;
+}
+
 function bulkAttribute(endpoint: EndpointLike): number {
 	return endpointDescriptor(endpoint)?.bmAttributes ?? 0;
 }
@@ -830,5 +934,9 @@ function endpointDescriptor(endpoint: EndpointLike): EndpointDescriptorLike | un
 
 function errorMessage(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
+}
+
+function sleep(milliseconds: number): Promise<void> {
+	return new Promise((resolve) => setTimeout(resolve, milliseconds));
 }
 
